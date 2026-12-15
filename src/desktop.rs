@@ -23,6 +23,7 @@ pub struct Snapshot {
     status: String,
     track: Option<String>,
     position: u64,
+    sampled_at: Instant,
     length: Option<u64>,
 }
 
@@ -74,11 +75,13 @@ impl Spotify {
             .filter(|id| !id.is_empty() && *id != "/org/mpris/MediaPlayer2/TrackList/NoTrack")
             .map(String::from);
         let position: i64 = proxy.get(PLAYER, "Position")?;
+        let sampled_at = Instant::now();
         let status = proxy.get(PLAYER, "PlaybackStatus")?;
         Ok(Snapshot {
             status,
             track,
             position: position.try_into()?,
+            sampled_at,
             length,
         })
     }
@@ -96,7 +99,6 @@ impl Spotify {
             proxy.get::<bool>(PLAYER, permission)?,
             "Player disallows {method}"
         );
-        let started = Instant::now();
         if let Operation::Seek(seconds) = op {
             let target = seek_target(seconds, before.length)?;
             let id = before.track.as_deref().context("No current track")?;
@@ -111,7 +113,7 @@ impl Spotify {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let now = self.snapshot()?;
-            if let Some(effect) = before.effect(op, &now, started.elapsed()) {
+            if let Some(effect) = before.effect(op, &now) {
                 return Ok((now, effect));
             }
             if Instant::now() >= deadline {
@@ -145,7 +147,7 @@ impl Snapshot {
         );
     }
 
-    fn effect(&self, op: Operation, now: &Self, elapsed: Duration) -> Option<&'static str> {
+    fn effect(&self, op: Operation, now: &Self) -> Option<&'static str> {
         match op {
             Operation::Play if now.status == "Playing" => Some("playing"),
             Operation::Pause if now.status == "Paused" => Some("paused"),
@@ -170,7 +172,7 @@ impl Snapshot {
             Operation::Seek(s) if self.track == now.track => {
                 // Natural progress into the target window isn't evidence of a seek.
                 let drift = if self.status == "Playing" {
-                    elapsed.as_micros() as u64
+                    now.sampled_at.duration_since(self.sampled_at).as_micros() as u64
                 } else {
                     0
                 };
@@ -265,6 +267,7 @@ mod tests {
             status: "Playing".into(),
             track: Some(id.into()),
             position: second * SECOND,
+            sampled_at: Instant::now(),
             length: Some(5 * SECOND),
         }
     }
@@ -280,7 +283,7 @@ mod tests {
     #[test]
     fn confirm_state_instead_of_assuming_dbus_success() {
         let before = at("a", 4);
-        let effect = |op, now| before.effect(op, &now, Duration::ZERO);
+        let effect = |op, now| before.effect(op, &now);
         assert_eq!(effect(Operation::Next, at("b", 0)), Some("track_changed"));
         assert_eq!(effect(Operation::Next, at("a", 0)), None);
         assert_eq!(effect(Operation::Previous, at("a", 0)), Some("restarted"));
@@ -303,17 +306,13 @@ mod tests {
     fn natural_progress_into_seek_target_is_inconclusive() {
         let mut before = at("a", 9);
         before.position += 500_000;
-        let now = at("a", 10);
+        let mut now = at("a", 10);
+        now.sampled_at = before.sampled_at + Duration::from_millis(500);
+        assert_eq!(before.effect(Operation::Seek(10), &before), None);
+        assert_eq!(before.effect(Operation::Seek(10), &now), None);
+        now.sampled_at = before.sampled_at + Duration::from_millis(50);
         assert_eq!(
-            before.effect(Operation::Seek(10), &before, Duration::ZERO),
-            None
-        );
-        assert_eq!(
-            before.effect(Operation::Seek(10), &now, Duration::from_millis(500)),
-            None
-        );
-        assert_eq!(
-            before.effect(Operation::Seek(10), &now, Duration::from_millis(50)),
+            before.effect(Operation::Seek(10), &now),
             Some("seek_observed")
         );
     }
