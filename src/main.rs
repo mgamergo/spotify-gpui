@@ -52,8 +52,11 @@ fn main() -> Result<()> {
     state.report();
     if let Some(op) = operation {
         let started = Instant::now();
-        let after = player.execute(op, &state)?;
-        println!("state_confirmed_ms={}", started.elapsed().as_millis());
+        let (after, effect) = player.execute(op, &state)?;
+        println!(
+            "effect={effect} state_confirmed_ms={}",
+            started.elapsed().as_millis()
+        );
         after.report();
     } else if command == "watch" {
         let baseline = metrics::Sample::capture(player.pid)?;

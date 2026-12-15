@@ -8,7 +8,7 @@ use std::{
     env,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -78,10 +78,21 @@ fn parse_callback(line: &str, expected: &str) -> Callback {
     }
 }
 
-fn receive(listener: TcpListener, state: &str, timeout: Duration) -> Result<String> {
+fn receive(
+    listener: TcpListener,
+    state: &str,
+    timeout: Duration,
+    mut launcher: Option<process::Child>,
+) -> Result<String> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        if let Some(child) = launcher.as_mut()
+            && let Some(status) = child.try_wait()?
+        {
+            ensure!(status.success(), "Browser launcher failed ({status})");
+            launcher = None;
+        }
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -204,14 +215,13 @@ pub fn probe() -> Result<()> {
     let verifier = nonce()?;
     let url = authorization_url(&client_id, &state, &verifier)?;
     println!("Authorize read-only playback access in the browser. Waiting up to three minutes.");
-    let mut browser = Command::new("xdg-open")
+    let browser = Command::new("xdg-open")
         .arg(url.as_str())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
     // xdg-open can exec the user's browser. Never kill it when authorization ends.
-    thread::spawn(move || browser.wait());
-    let code = receive(listener, &state, Duration::from_secs(180))?;
+    let code = receive(listener, &state, Duration::from_secs(180), Some(browser))?;
     let client = Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(Policy::none())
@@ -271,6 +281,14 @@ mod tests {
     }
 
     #[test]
+    fn failed_browser_does_not_wait_for_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let child = Command::new("false").spawn().unwrap();
+        let err = receive(listener, "test", Duration::from_secs(2), Some(child)).unwrap_err();
+        assert!(err.to_string().contains("Browser launcher failed"));
+    }
+
+    #[test]
     fn loopback_accepts_only_matching_state() {
         use std::net::TcpStream;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -293,7 +311,7 @@ mod tests {
             }
         });
         assert_eq!(
-            receive(listener, "ok", Duration::from_secs(4)).unwrap(),
+            receive(listener, "ok", Duration::from_secs(4), None).unwrap(),
             "a+b"
         );
         browser.join().unwrap();

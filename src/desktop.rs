@@ -83,7 +83,7 @@ impl Spotify {
         })
     }
 
-    pub fn execute(&self, op: Operation, before: &Snapshot) -> Result<Snapshot> {
+    pub fn execute(&self, op: Operation, before: &Snapshot) -> Result<(Snapshot, &'static str)> {
         let proxy = self.proxy();
         let (method, permission) = match op {
             Operation::Play => ("Play", "CanPlay"),
@@ -96,9 +96,13 @@ impl Spotify {
             proxy.get::<bool>(PLAYER, permission)?,
             "Player disallows {method}"
         );
+        let started = Instant::now();
         if let Operation::Seek(seconds) = op {
             let target = seek_target(seconds, before.length)?;
             let id = before.track.as_deref().context("No current track")?;
+            if before.position.abs_diff(target as u64) < SECOND {
+                println!("seek_target_already_nearby=true");
+            }
             let path = Path::new(id).map_err(|_| anyhow::anyhow!("Invalid MPRIS track path"))?;
             proxy.method_call::<(), _, _, _>(PLAYER, method, (path, target))?;
         } else {
@@ -107,8 +111,8 @@ impl Spotify {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let now = self.snapshot()?;
-            if before.confirmed(op, &now) {
-                return Ok(now);
+            if let Some(effect) = before.effect(op, &now, started.elapsed()) {
+                return Ok((now, effect));
             }
             if Instant::now() >= deadline {
                 bail!("{method} sent but requested state was not observed");
@@ -141,14 +145,48 @@ impl Snapshot {
         );
     }
 
-    fn confirmed(&self, op: Operation, now: &Self) -> bool {
+    fn effect(&self, op: Operation, now: &Self, elapsed: Duration) -> Option<&'static str> {
         match op {
-            Operation::Play => now.status == "Playing",
-            Operation::Pause => now.status == "Paused",
-            Operation::Next | Operation::Previous => now.track.is_some() && now.track != self.track,
-            Operation::Seek(s) => {
-                self.track == now.track && now.position.abs_diff(s * SECOND) < SECOND
+            Operation::Play if now.status == "Playing" => Some("playing"),
+            Operation::Pause if now.status == "Paused" => Some("paused"),
+            Operation::Next | Operation::Previous
+                if self.status != "Stopped" && now.status == "Stopped" =>
+            {
+                Some("stopped")
             }
+            Operation::Next | Operation::Previous
+                if now.track.is_some() && now.track != self.track =>
+            {
+                Some("track_changed")
+            }
+            Operation::Previous
+                if self.track.is_some()
+                    && self.track == now.track
+                    && self.position > 2 * SECOND
+                    && now.position < SECOND =>
+            {
+                Some("restarted")
+            }
+            Operation::Seek(s) if self.track == now.track => {
+                // Natural progress into the target window isn't evidence of a seek.
+                let drift = if self.status == "Playing" {
+                    elapsed.as_micros() as u64
+                } else {
+                    0
+                };
+                let expected = self.position.saturating_add(drift);
+                let target = s * SECOND;
+                if now.position.abs_diff(expected) > 250_000
+                    && now.position.abs_diff(self.position) > 250_000
+                    && (now.position.abs_diff(target) < 250_000
+                        || now.position.abs_diff(target.saturating_add(drift)) < 250_000)
+                {
+                    Some("seek_observed")
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 }
@@ -242,13 +280,42 @@ mod tests {
     #[test]
     fn confirm_state_instead_of_assuming_dbus_success() {
         let before = at("a", 4);
-        assert!(before.confirmed(Operation::Next, &at("b", 0)));
-        assert!(!before.confirmed(Operation::Next, &at("a", 0)));
-        assert!(!before.confirmed(Operation::Previous, &at("a", 0)));
-        assert!(before.confirmed(Operation::Previous, &at("b", 0)));
-        assert!(!before.confirmed(Operation::Pause, &at("a", 4)));
-        assert!(before.confirmed(Operation::Seek(2), &at("a", 2)));
-        assert!(!before.confirmed(Operation::Seek(2), &at("b", 2)));
+        let effect = |op, now| before.effect(op, &now, Duration::ZERO);
+        assert_eq!(effect(Operation::Next, at("b", 0)), Some("track_changed"));
+        assert_eq!(effect(Operation::Next, at("a", 0)), None);
+        assert_eq!(effect(Operation::Previous, at("a", 0)), Some("restarted"));
+        assert_eq!(
+            effect(Operation::Previous, at("b", 0)),
+            Some("track_changed")
+        );
+        let mut stopped = at("a", 4);
+        stopped.status = "Stopped".into();
+        assert_eq!(effect(Operation::Next, stopped), Some("stopped"));
+        assert_eq!(effect(Operation::Pause, at("a", 4)), None);
+        assert_eq!(
+            effect(Operation::Seek(2), at("a", 2)),
+            Some("seek_observed")
+        );
+        assert_eq!(effect(Operation::Seek(2), at("b", 2)), None);
+    }
+
+    #[test]
+    fn natural_progress_into_seek_target_is_inconclusive() {
+        let mut before = at("a", 9);
+        before.position += 500_000;
+        let now = at("a", 10);
+        assert_eq!(
+            before.effect(Operation::Seek(10), &before, Duration::ZERO),
+            None
+        );
+        assert_eq!(
+            before.effect(Operation::Seek(10), &now, Duration::from_millis(500)),
+            None
+        );
+        assert_eq!(
+            before.effect(Operation::Seek(10), &now, Duration::from_millis(50)),
+            Some("seek_observed")
+        );
     }
 
     #[test]
