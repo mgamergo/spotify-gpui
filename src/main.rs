@@ -1,0 +1,72 @@
+//! Phase 0. Report only transport state and costs. No listening history or device names.
+mod connect;
+mod desktop;
+mod metrics;
+
+use anyhow::{Result, bail, ensure};
+use desktop::{Operation, Spotify};
+use std::{
+    env, thread,
+    time::{Duration, Instant},
+};
+
+const USAGE: &str = "spotify-gpui [status | watch SECONDS | play | pause | next | previous | seek SECONDS | connect]
+  status (default) and watch are passive. Controls target the running Spotify desktop app.
+  seek uses absolute whole seconds. connect opens Spotify authorization for a read-only check.";
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let command = args.first().map(String::as_str).unwrap_or("status");
+    if matches!(command, "-h" | "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if command == "connect" && args.len() == 1 {
+        return connect::probe();
+    }
+    let seconds = match command {
+        "watch" | "seek" if args.len() == 2 => args[1].parse::<u64>()?,
+        "watch" | "seek" => bail!("{USAGE}"),
+        _ if args.len() > 1 => bail!("{USAGE}"),
+        _ => 0,
+    };
+    let operation = match command {
+        "status" => None,
+        "watch" => {
+            ensure!(
+                (1..=3600).contains(&seconds),
+                "watch accepts 1 to 3600 seconds"
+            );
+            None
+        }
+        "play" => Some(Operation::Play),
+        "pause" => Some(Operation::Pause),
+        "previous" => Some(Operation::Previous),
+        "next" => Some(Operation::Next),
+        "seek" => Some(Operation::Seek(seconds)),
+        _ => bail!("{USAGE}"),
+    };
+    let player = Spotify::attach()?;
+    println!("backend=desktop-mpris standalone=false source_quality=unknown");
+    let state = player.snapshot()?;
+    state.report();
+    if let Some(op) = operation {
+        let started = Instant::now();
+        let after = player.execute(op, &state)?;
+        println!("state_confirmed_ms={}", started.elapsed().as_millis());
+        after.report();
+    } else if command == "watch" {
+        let baseline = metrics::Sample::capture(player.pid)?;
+        let mut observation = desktop::Observation::new(state);
+        let started = Instant::now();
+        for second in 1..=seconds {
+            thread::sleep(Duration::from_secs(second).saturating_sub(started.elapsed()));
+            observation.record(player.snapshot()?, started.elapsed());
+        }
+        observation.report();
+        metrics::Sample::capture(player.pid)?.report(&baseline)?;
+    } else {
+        metrics::Sample::capture(player.pid)?.memory();
+    }
+    Ok(())
+}
