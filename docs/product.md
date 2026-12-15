@@ -10,7 +10,9 @@ The main frustrations are high memory use, slow navigation, inflexible shortcuts
 
 Prefer standalone native playback. Target lossless audio wherever supported. Reliable native playback at 320 kbps is acceptable while lossless is investigated. Distinguish the source stream from what reaches the listening device. A separate official player is an acceptable fallback.
 
-The first engineering milestone after design approval is a minimal Rust playback prototype. Verify full-track playback, reliability, controls, quality, startup latency and resource use. Review integration permissions and risks before using the account. Exclude approaches that present significant suspension risk. Consider a browser component only if the complete application meets the performance targets. No playback backend has been chosen.
+The first engineering milestone is a minimal Rust playback prototype. Verify full-track playback, reliability, controls, quality, startup latency and resource use. Assess unofficial integrations through source inspection and isolated testing before sign-in. Exclude significant suspension risks and obtain an explicit decision before testing a materially risky integration with the personal account. Consider a browser component only if the complete application meets the performance targets.
+
+If standalone playback cannot be established, continue with an official Spotify Connect controller as an interim option. Report any external player's cost and any missed performance targets. Preserve standalone playback as a separate goal.
 
 The first release focuses on music. Desired features include playback, search, albums, artists, playlists, Liked Songs, queue management, Spotify Connect, lyrics and system media controls. Availability depends on the playback and data integrations.
 
@@ -33,6 +35,8 @@ Request the highest supported quality, including lossless when available. Prefer
 Support playlist creation, renaming, deletion, duplication, description and artwork edits, adding multiple tracks, dragging between playlists, reordering and duplicate detection where possible. Search, sort and filter within large playlists without rewriting their saved order.
 
 Lyrics are secondary to playback and depend on a permitted source. Aim for synchronized scrolling, click-to-seek, fullscreen and sidebar views, adjustable type and a fallback to plain lyrics.
+
+Prefer a reliable Undo action for removing a like, removing tracks and clearing the queue. Confirm playlist deletion explicitly and warn before adding duplicates. When offline, retain permitted cached navigation and disable edits that require connectivity. Do not queue offline changes for later replay.
 
 ## Interaction
 
@@ -72,7 +76,13 @@ Limit global shortcuts to play/pause, next and previous through the desktop's MP
 
 Offer an optional resizable mini player with artwork, track title, artist, playback controls, progress and a like button. Support floating placement where the desktop permits it.
 
-Closing the main window during playback should release the main view and unnecessary GPU resources while music and media controls continue. Reopening restores the previous page. Explicit Quit exits the app.
+Closing during locally owned playback releases the main view and unnecessary GPU resources while music and media controls continue. Reopening restores the previous page. A second launch focuses the existing instance. Closing while paused or controlling another player exits. Explicit Quit stops only playback owned by this client. Leave other devices and external players alone.
+
+Pause local audio before suspend. Stay paused on resume. Restore a crashed local session paused without disrupting newer activity on another device.
+
+### Diagnostics
+
+Offer on-demand, local diagnostics in Settings. Show current and peak RAM, frame rate and frame times, GPU memory where measurable, artwork cache size, startup and search latency, the playback backend and verifiable source quality. Keep collection overhead negligible while disabled.
 
 ## Performance targets
 

@@ -1,6 +1,6 @@
 # Engineering plan for spotify-gpui
 
-The [product goals](product.md) define the acceptance targets. This design is awaiting final review. No playback backend has been selected.
+The [product goals](product.md) define the acceptance targets. Phase 0 is approved. See the [feasibility report](phase-0.md) for evidence and open constraints.
 
 ## Process and playback
 
@@ -40,7 +40,7 @@ Virtualize long lists, decode images near their display size and bound memory ca
 
 ## Milestones
 
-Measure performance and run regression checks at each phase. Start implementation after agreement on the design.
+Measure performance and run regression checks at each phase. Initially distribute a native release binary with an icon, desktop entry and launcher integration. Leave AppImage and Flatpak for later. Avoid a background updater.
 
 | Phase | Outcome |
 | --- | --- |

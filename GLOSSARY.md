@@ -20,6 +20,10 @@ _Avoid_: Remote control, standalone playback
 The listener moves a Spotify session to another playback device. Viewing the session on another screen leaves the current playback device unchanged.
 _Avoid_: Playback handoff
 
+**Locally owned playback**:
+This client is playing the audio itself. Quitting the client stops that audio. A separate player remains responsible for its own audio even on the same computer.
+_Avoid_: Active device, remote control
+
 ## Queue
 
 **Playback context**:
