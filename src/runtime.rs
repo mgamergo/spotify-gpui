@@ -207,7 +207,7 @@ fn enqueue(queue: &mut VecDeque<Job>, job: Job) {
 }
 
 enum TrackChange {
-    Start(Media),
+    Start { device_id: String, item: Media },
     Leave(Media),
 }
 
@@ -217,17 +217,20 @@ impl TrackChange {
             Control::Next | Control::Previous if previous.permits(action) => {
                 previous.item.clone().map(Self::Leave)
             }
-            _ => action
-                .selection()
-                .filter(|item| item.kind == crate::catalog::Kind::Track)
-                .cloned()
-                .map(Self::Start),
+            _ => Some(Self::Start {
+                item: action.selection()?.clone(),
+                device_id: previous.device_id.clone()?,
+            }),
         }
     }
 
     fn still_pending(&self, state: Option<&Playback>) -> bool {
         match self {
-            Self::Start(track) => !state.is_some_and(|s| s.playing && s.same(track)),
+            Self::Start { device_id, item } => !state.is_some_and(|s| {
+                s.playing
+                    && s.device_id.as_ref() == Some(device_id)
+                    && (item.kind != crate::catalog::Kind::Track || s.same(item))
+            }),
             Self::Leave(track) => state.is_none_or(|s| s.item.is_none() || s.same(track)),
         }
     }
@@ -362,6 +365,7 @@ mod tests {
         let songs = crate::catalog::synthetic(2);
         let mut current = Playback {
             item: Some(songs[0].clone()),
+            device_id: Some("laptop".into()),
             playing: true,
             ..Playback::default()
         };
@@ -374,6 +378,10 @@ mod tests {
         current.item = Some(songs[1].clone());
         assert!(!skip.still_pending(Some(&current)));
         assert!(!start.still_pending(Some(&current)));
+        current.device_id = Some("phone".into());
+        assert!(start.still_pending(Some(&current)));
+        current.device_id = None;
+        assert!(start.still_pending(Some(&current)));
         current.disallowed.push("skipping_prev".into());
         assert!(TrackChange::after(&Control::Previous, &current).is_none());
     }
