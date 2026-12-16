@@ -227,7 +227,7 @@ impl Music {
                     desktop,
                     ..Default::default()
                 };
-                self.player = self.connection.desktop.clone().unwrap_or_default();
+                self.replace_playback(self.connection.desktop.clone().unwrap_or_default(), cx);
                 self.prefs.keyring = false;
                 self.save();
                 if let Err(e) = result {
@@ -326,7 +326,14 @@ impl Music {
                     }
                     self.replace_playback(next, cx);
                 }
+                let before = self.connection.desktop.is_some();
                 self.connection.desktop = state;
+                if self.connection.connect.is_some()
+                    && before != self.connection.desktop.is_some()
+                    && let Some(shell) = &self.shell
+                {
+                    shell.update(&self.player, !before, false);
+                }
             }
             Event::Connect(result) => {
                 match result {
@@ -385,6 +392,13 @@ impl Music {
         if changed && state.backend == Backend::Connect && self.panel == Some(Panel::Queue) {
             self.connection.send(Job::Queue);
         }
+        if let Some(shell) = &self.shell {
+            shell.update(
+                &state,
+                self.connection.desktop.is_some(),
+                changed && self.player.item.is_some() && state.playing && self.prefs.notifications,
+            );
+        }
         self.player = state;
         self.tick(cx);
     }
@@ -432,5 +446,35 @@ impl Music {
                 }
             }
         }));
+    }
+}
+
+impl Music {
+    pub(super) fn shell_action(
+        &mut self,
+        action: crate::shell::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::shell::Action;
+        match action {
+            Action::Raise => {
+                window.activate_window();
+                cx.activate(true);
+                cx.background_executor()
+                    .spawn(async { crate::shell::niri::focus() })
+                    .detach();
+            }
+            Action::Mini => {
+                self.mini(window, cx);
+                window.activate_window();
+            }
+            Action::Quit => window.remove_window(),
+            Action::Next => self.control(Control::Next, cx),
+            Action::Previous => self.control(Control::Previous, cx),
+            Action::Play if self.player.playing => {}
+            Action::Pause if !self.player.playing => {}
+            _ => self.control(Control::Toggle, cx),
+        }
     }
 }

@@ -153,13 +153,46 @@ impl Music {
 
 impl Music {
     pub(super) fn mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switching {
+            return;
+        }
+        self.switching = true;
         self.prefs.compact = !self.prefs.compact;
-        if self.prefs.compact {
-            window.resize(size(px(410.), px(190.)));
-        } else {
-            window.resize(size(px(1260.), px(826.)));
+        let compact = self.prefs.compact;
+        let retile = self.retile;
+        let previous_width = self
+            .before_mini
+            .map(|size| f32::from(size.width).round() as i32);
+        if compact {
+            self.before_mini = Some(window.viewport_size());
         }
         self.save();
-        cx.notify()
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let changed = cx
+                .background_executor()
+                .spawn(async move {
+                    (compact || retile) && crate::shell::niri::floating(compact, previous_width)
+                })
+                .await;
+            if changed {
+                cx.background_executor()
+                    .timer(Duration::from_millis(90))
+                    .await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.switching = false;
+                this.retile = compact && changed;
+                if compact {
+                    window.resize(size(px(410.), px(190.)));
+                } else if let Some(size) = this.before_mini.take()
+                    && !retile
+                {
+                    window.resize(size);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

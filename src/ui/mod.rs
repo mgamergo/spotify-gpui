@@ -1,3 +1,4 @@
+use crate::shell::{Launch, Shell};
 mod collection;
 mod connection;
 mod controls;
@@ -43,6 +44,14 @@ pub enum Mode {
 
 pub fn run(mode: Mode) {
     let start = Instant::now();
+    let launch = if mode == Mode::Normal {
+        Shell::launch()
+    } else {
+        Launch::Unavailable
+    };
+    if matches!(launch, Launch::Existing) {
+        return;
+    }
     gpui_platform::application().run(move |cx| {
         input::register(cx);
         cx.on_window_closed(|cx, _| {
@@ -69,7 +78,7 @@ pub fn run(mode: Mode) {
             },
             move |window, cx| {
                 window.set_window_title("spotify-gpui");
-                cx.new(|cx| Music::new(mode, start, window, cx))
+                cx.new(|cx| Music::new(mode, start, launch, window, cx))
             },
         );
         if let Err(e) = window {
@@ -94,6 +103,7 @@ struct Music {
     prefs: Preferences,
     db: Option<Storage>,
     connection: Connection,
+    shell: Option<Shell>,
     input: Entity<TextInput>,
     filter_input: Entity<TextInput>,
     client_id: Entity<TextInput>,
@@ -131,6 +141,9 @@ struct Music {
     forward: Vec<Visit>,
     panel: Option<Panel>,
 
+    before_mini: Option<Size<Pixels>>,
+    retile: bool,
+    switching: bool,
     width: f32,
     drag: Option<controls::Slide>,
     list: UniformListScrollHandle,
@@ -142,7 +155,13 @@ struct Music {
 }
 
 impl Music {
-    fn new(mode: Mode, started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        mode: Mode,
+        started: Instant,
+        launch: Launch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let normal = mode == Mode::Normal;
@@ -188,6 +207,7 @@ impl Music {
             prefs,
             db,
             connection: Connection::default(),
+            shell: None,
             input,
             filter_input,
             client_id,
@@ -222,6 +242,9 @@ impl Music {
             history: vec![],
             forward: vec![],
             panel: None,
+            before_mini: None,
+            retile: false,
+            switching: false,
             width: 1260.,
             drag: None,
             list: UniformListScrollHandle::new(),
@@ -232,6 +255,20 @@ impl Music {
             bench_started: None,
         };
         if normal {
+            if let Launch::Primary(shell, requests) = launch {
+                this.shell = Some(shell);
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Ok(action) = requests.recv().await {
+                        if this
+                            .update_in(cx, |this, window, cx| this.shell_action(action, window, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
             this.attach(cx);
             if this.db.is_none() {
                 this.notice(
@@ -357,9 +394,13 @@ impl Music {
             self.first_frame = false;
             let start = self.started;
             let this = cx.entity().downgrade();
-            window.on_next_frame(move |_, cx| {
+            window.on_next_frame(move |win, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.startup = Some(start.elapsed());
+                    if this.prefs.compact && this.before_mini.is_none() {
+                        this.prefs.compact = false;
+                        this.mini(win, cx);
+                    }
                     if this.mode == Mode::Benchmark {
                         println!(
                             "first_frame_callback_ms={:.2}",

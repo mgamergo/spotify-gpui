@@ -6,6 +6,7 @@ mod desktop;
 mod metrics;
 mod player;
 mod runtime;
+mod shell;
 mod storage;
 mod ui;
 
