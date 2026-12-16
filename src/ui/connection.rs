@@ -455,6 +455,8 @@ impl Music {
                         && next.shuffle == self.player.shuffle
                         && next.repeat == self.player.repeat
                         && next.backend == self.player.backend
+                        && next.restricted == self.player.restricted
+                        && next.disallowed == self.player.disallowed
                         && next.position().abs_diff(self.player.position()) < 400
                     {
                         return;

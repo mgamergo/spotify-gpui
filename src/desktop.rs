@@ -259,6 +259,40 @@ impl Observation {
     }
 }
 
+/// Listen on a separate bus connection so blocking for signals cannot delay a keypress.
+pub struct Observer(Connection);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Update {
+    Owner,
+    Player,
+}
+
+impl Observer {
+    pub fn listen() -> Result<Self> {
+        let bus = Connection::new_session()?;
+        for rule in [
+            "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.mpris.MediaPlayer2.spotify'",
+            "type='signal',sender='org.mpris.MediaPlayer2.spotify',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.mpris.MediaPlayer2.Player'",
+            "type='signal',sender='org.mpris.MediaPlayer2.spotify',interface='org.mpris.MediaPlayer2.Player',member='Seeked'",
+        ] {
+            bus.add_match_no_cb(rule)?;
+        }
+        Ok(Self(bus))
+    }
+
+    pub fn next(&self, timeout: Duration) -> Result<Option<Update>> {
+        let Some(message) = self.0.channel().blocking_pop_message(timeout)? else {
+            return Ok(None);
+        };
+        Ok(match message.member().as_deref() {
+            Some("NameOwnerChanged") => Some(Update::Owner),
+            Some("PropertiesChanged" | "Seeked") => Some(Update::Player),
+            _ => None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

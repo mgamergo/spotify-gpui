@@ -117,19 +117,19 @@ impl Player {
     }
     #[zbus(property)]
     fn can_play(&self) -> bool {
-        true
+        self.state.read().unwrap().allows("resuming")
     }
     #[zbus(property)]
     fn can_pause(&self) -> bool {
-        true
+        self.state.read().unwrap().allows("pausing")
     }
     #[zbus(property)]
     fn can_go_previous(&self) -> bool {
-        true
+        self.state.read().unwrap().allows("skipping_prev")
     }
     #[zbus(property)]
     fn can_go_next(&self) -> bool {
-        true
+        self.state.read().unwrap().allows("skipping_next")
     }
     #[zbus(property)]
     fn can_seek(&self) -> bool {
@@ -163,6 +163,10 @@ pub(super) fn changed(bus: &Connection, state: &Playback) -> zbus::Result<()> {
     let properties = HashMap::from([
         ("PlaybackStatus", Value::from(status(state))),
         ("Metadata", Value::from(metadata(state))),
+        ("CanPause", Value::from(state.allows("pausing"))),
+        ("CanPlay", Value::from(state.allows("resuming"))),
+        ("CanGoNext", Value::from(state.allows("skipping_next"))),
+        ("CanGoPrevious", Value::from(state.allows("skipping_prev"))),
     ]);
     bus.emit_signal(
         None::<&str>,

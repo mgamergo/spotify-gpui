@@ -3,6 +3,7 @@ use crate::{
     catalog::{Item, Kind, Media, parse_link},
     player::{Backend, Control, Playback},
 };
+use dbus::arg::prop_cast;
 
 fn metadata(data: &PropMap) -> Option<Media> {
     let text = |key: &str| data.get(key).and_then(|v| v.0.as_str()).unwrap_or_default();
@@ -46,19 +47,49 @@ fn metadata(data: &PropMap) -> Option<Media> {
 impl Spotify {
     pub fn playback(&self) -> Result<Playback> {
         let proxy = self.proxy();
-        let status: String = proxy.get(PLAYER, "PlaybackStatus")?;
+        let props = proxy.get_all(PLAYER).unwrap_or_default();
+        let status = match prop_cast::<String>(&props, "PlaybackStatus") {
+            Some(status) => status.clone(),
+            None => proxy.get(PLAYER, "PlaybackStatus")?,
+        };
         let meta: PropMap = proxy.get(PLAYER, "Metadata")?;
         let position: i64 = proxy.get(PLAYER, "Position").unwrap_or_default();
         let observed = Instant::now();
-        let volume = proxy
-            .get::<f64>(PLAYER, "Volume")
-            .ok()
+        let volume = prop_cast::<f64>(&props, "Volume")
+            .copied()
+            .or_else(|| proxy.get::<f64>(PLAYER, "Volume").ok())
             .filter(|v| v.is_finite())
             .map(|v| (v.clamp(0., 1.) * 100.).round() as u8);
-        let shuffle = proxy.get(PLAYER, "Shuffle").unwrap_or(false);
-        let repeat = match proxy.get::<String>(PLAYER, "LoopStatus").as_deref() {
-            Ok("Playlist") => "context",
-            Ok("Track") => "track",
+        let shuffle = prop_cast::<bool>(&props, "Shuffle")
+            .copied()
+            .or_else(|| proxy.get(PLAYER, "Shuffle").ok());
+        let repeat = prop_cast::<String>(&props, "LoopStatus")
+            .cloned()
+            .or_else(|| proxy.get(PLAYER, "LoopStatus").ok());
+        let mut disallowed = Vec::new();
+        for (key, action) in [
+            ("CanSeek", "seeking"),
+            ("CanPause", "pausing"),
+            ("CanPlay", "resuming"),
+            ("CanGoNext", "skipping_next"),
+            ("CanGoPrevious", "skipping_prev"),
+        ] {
+            if prop_cast::<bool>(&props, key) == Some(&false) {
+                disallowed.push(action.into());
+            }
+        }
+        if shuffle.is_none() {
+            disallowed.push("toggling_shuffle".into());
+        }
+        if repeat.is_none() {
+            disallowed.extend([
+                "toggling_repeat_context".into(),
+                "toggling_repeat_track".into(),
+            ]);
+        }
+        let repeat = match repeat.as_deref() {
+            Some("Playlist") => "context",
+            Some("Track") => "track",
             _ => "off",
         };
         Ok(Playback {
@@ -69,9 +100,10 @@ impl Spotify {
             progress: position.max(0) as u64 / 1000,
             observed,
             volume,
-            shuffle,
+            shuffle: shuffle.unwrap_or(false),
             repeat: repeat.into(),
-            ..Default::default()
+            restricted: prop_cast::<bool>(&props, "CanControl") == Some(&false),
+            disallowed,
         })
     }
 

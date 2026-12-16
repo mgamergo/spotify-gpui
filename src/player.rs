@@ -42,23 +42,24 @@ impl Default for Playback {
     }
 }
 impl Playback {
+    pub fn allows(&self, action: &str) -> bool {
+        !self.restricted && !self.disallowed.iter().any(|key| key == action)
+    }
+
     pub fn permits(&self, action: &Control) -> bool {
-        if self.restricted {
-            return false;
-        }
         let required = match action {
             Control::Toggle if self.playing => "pausing",
             Control::Toggle => "resuming",
             Control::Seek(_) => "seeking",
-            Control::Volume(_) => return self.volume.is_some(),
+            Control::Volume(_) => return !self.restricted && self.volume.is_some(),
             Control::Next => "skipping_next",
             Control::Previous => "skipping_prev",
             Control::Shuffle => "toggling_shuffle",
             Control::Repeat if self.next_repeat() == "track" => "toggling_repeat_track",
             Control::Repeat => "toggling_repeat_context",
-            _ => return true,
+            _ => return !self.restricted,
         };
-        !self.disallowed.iter().any(|key| key == required)
+        self.allows(required)
     }
     pub fn next_repeat(&self) -> &'static str {
         match self.repeat.as_str() {

@@ -42,6 +42,10 @@ impl FakeSpotify {
         true
     }
     #[zbus(property)]
+    fn can_go_next(&self) -> bool {
+        false
+    }
+    #[zbus(property)]
     fn volume(&self) -> f64 {
         0.56
     }
@@ -83,6 +87,7 @@ fn isolated_desktop() {
         );
         return;
     }
+    let observer = crate::desktop::Observer::listen().unwrap();
     let bus = Builder::session()
         .unwrap()
         .name("org.mpris.MediaPlayer2.spotify")
@@ -97,10 +102,29 @@ fn isolated_desktop() {
         .unwrap()
         .build()
         .unwrap();
+    let wait_signal = |expected| {
+        wait_for(|| observer.next(Duration::from_millis(100)).unwrap().as_ref() == Some(&expected));
+    };
+    wait_signal(crate::desktop::Update::Owner);
+    bus.emit_signal(
+        None::<&str>,
+        PLAYER_PATH,
+        "org.mpris.MediaPlayer2.Player",
+        "Seeked",
+        &(1234_i64,),
+    )
+    .unwrap();
+    wait_signal(crate::desktop::Update::Player);
+    media::changed(&bus, &Playback::default()).unwrap();
+    wait_signal(crate::desktop::Update::Player);
     let spotify = Spotify::attach().unwrap();
     assert_eq!(spotify.pid, process::id());
     let state = spotify.playback().unwrap();
     assert_eq!(state.volume, Some(56));
+    assert!(state.permits(&Control::Seek(0)));
+    assert!(!state.permits(&Control::Next));
+    assert!(!state.permits(&Control::Shuffle));
+    assert!(!state.permits(&Control::Repeat));
     assert_eq!(state.item.unwrap().artist, "Sample artist");
     spotify.command(&Control::Toggle).unwrap();
     spotify.command(&Control::Seek(14050)).unwrap();
@@ -147,6 +171,7 @@ fn isolated_desktop() {
     };
     let source = Playback {
         backend: Backend::Connect,
+        disallowed: vec!["skipping_prev".into()],
         item: Some(
             Item {
                 uri: "spotify:track:0123456789012345678901".into(),
@@ -184,6 +209,8 @@ fn isolated_desktop() {
         .deserialize::<HashMap<String, zbus::zvariant::OwnedValue>>()
         .unwrap();
     assert!(props.contains_key("Metadata"));
+    assert!(!bool::try_from(&props["CanGoPrevious"]).unwrap());
+    assert!(bool::try_from(&props["CanGoNext"]).unwrap());
     shell.update(&source, true, false);
     wait_for(|| !name_owned());
 }

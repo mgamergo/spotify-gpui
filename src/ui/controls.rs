@@ -96,9 +96,9 @@ impl Music {
         let drag = self.drag.filter(|s| s.kind == kind);
         let fraction = drag.map_or(ratio, |s| s.fraction).clamp(0., 1.);
         let enabled = if seek {
-            self.player.duration() > 0
+            self.player.duration() > 0 && self.player.permits(&Control::Seek(0))
         } else {
-            self.player.volume.is_some()
+            self.player.permits(&Control::Volume(0))
         };
         row()
             .relative()
@@ -106,6 +106,7 @@ impl Music {
             .h(px(17.))
             .when(seek, |v| v.flex_1().min_w(px(25.)))
             .when(!seek, |v| v.w(px(72.)).flex_shrink_0())
+            .when(!enabled, |v| v.opacity(0.45))
             .when(enabled, |v| {
                 v.cursor_pointer().on_mouse_down(
                     MouseButton::Left,
@@ -180,11 +181,15 @@ impl Music {
                             p.faint
                         },
                     )
+                    .when(!self.player.permits(&Control::Shuffle), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Shuffle, cx))),
                 )
             })
             .child(
                 icon_button("prev", "prev", p.ink)
+                    .when(!self.player.permits(&Control::Previous), |v| {
+                        v.opacity(0.35)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Previous, cx))),
             )
             .child(
@@ -200,10 +205,12 @@ impl Music {
                         19.,
                         p.base,
                     ))
+                    .when(!self.player.permits(&Control::Toggle), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Toggle, cx))),
             )
             .child(
                 icon_button("next", "next", p.ink)
+                    .when(!self.player.permits(&Control::Next), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Next, cx))),
             )
             .when(full, |v| {
@@ -220,6 +227,7 @@ impl Music {
                     .when(self.player.repeat == "track", |v| {
                         v.child(label("1", 10., p.accent).absolute().right_0().top_0())
                     })
+                    .when(!self.player.permits(&Control::Repeat), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Repeat, cx))),
                 )
             })

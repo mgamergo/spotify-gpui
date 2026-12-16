@@ -3,7 +3,7 @@
 use crate::{
     api::{self, Batch, Edit, Profile, SpotifyApi},
     catalog::{Media, Page},
-    desktop::Spotify,
+    desktop::{Observer, Spotify, Update},
     player::{Control, Device, Playback},
 };
 use anyhow::{Context, Result};
@@ -48,8 +48,14 @@ pub enum Event {
     Error(String),
 }
 
+enum DesktopRequest {
+    Command(Control),
+    Refresh(Update),
+    Stop,
+}
+
 pub struct Runtime {
-    desktop: mpsc::Sender<Control>,
+    desktop: mpsc::Sender<DesktopRequest>,
     web: mpsc::Sender<Job>,
     login: Option<Arc<AtomicBool>>,
 }
@@ -57,6 +63,24 @@ pub struct Runtime {
 impl Runtime {
     pub fn start(events: Sender<Event>) -> Self {
         let (desktop, rx) = mpsc::channel();
+        let tx = events.clone();
+        let wake = desktop.clone();
+        thread::spawn(move || {
+            let Ok(observer) = Observer::listen() else {
+                return;
+            };
+            while !tx.is_closed() {
+                match observer.next(Duration::from_secs(5)) {
+                    Ok(Some(update)) => {
+                        if wake.send(DesktopRequest::Refresh(update)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
         let tx = events.clone();
         thread::spawn(move || desktop_worker(rx, tx));
         let (web, rx) = mpsc::channel();
@@ -71,7 +95,7 @@ impl Runtime {
         let _ = self.web.send(job);
     }
     pub fn desktop(&self, action: Control) {
-        let _ = self.desktop.send(action);
+        let _ = self.desktop.send(DesktopRequest::Command(action));
     }
     pub fn sign_in(&mut self, id: Option<String>) {
         self.cancel();
@@ -89,16 +113,26 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.cancel();
+        let _ = self.desktop.send(DesktopRequest::Stop);
     }
 }
 
-fn desktop_worker(rx: mpsc::Receiver<Control>, tx: Sender<Event>) {
+fn desktop_worker(rx: mpsc::Receiver<DesktopRequest>, tx: Sender<Event>) {
     let mut desktop = None;
     let mut was_attached = false;
     let mut delay = Duration::ZERO;
     loop {
         let action = match rx.recv_timeout(delay) {
-            Ok(action) => Some(action),
+            Ok(DesktopRequest::Command(action)) => Some(action),
+            Ok(DesktopRequest::Stop) => break,
+            Ok(DesktopRequest::Refresh(update)) => {
+                if update == Update::Owner {
+                    desktop = None;
+                }
+                // Coalesce the metadata, status and position signals for one track change.
+                delay = Duration::from_millis(20);
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
