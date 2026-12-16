@@ -149,6 +149,16 @@ impl SpotifyApi {
     }
 
     fn send(&mut self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        self.send_with_retry(method, path, body, true)
+    }
+
+    fn send_with_retry(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        retry_after_refresh: bool,
+    ) -> Result<Value> {
         if let Some(wait) = self
             .retry
             .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
@@ -189,6 +199,10 @@ impl SpotifyApi {
             match response.status() {
                 StatusCode::UNAUTHORIZED if attempt == 0 => {
                     self.auth.invalidate();
+                    ensure!(
+                        retry_after_refresh,
+                        "Refreshing playback. Try Previous again."
+                    );
                     continue;
                 }
                 StatusCode::UNAUTHORIZED => bail!("Sign in to Spotify again"),
@@ -344,7 +358,8 @@ impl SpotifyApi {
             .device_id
             .as_deref()
             .context("Refresh playback and choose a Spotify device")?;
-        let action = if let Some(expected) = previous.restart_target(action) {
+        let restart = previous.restart_target(action);
+        let action = if let Some(expected) = restart {
             let current = self.playback()?;
             ensure!(
                 current.is_some_and(|state| state.device_id == previous.device_id
@@ -410,7 +425,9 @@ impl SpotifyApi {
             ),
         };
         let url = self.player_target(&path, target)?;
-        self.send(method, url.as_str(), body)?;
+        // A refreshed token may belong to a later playback state. Never
+        // replay a restart using a track check from before renewal.
+        self.send_with_retry(method, url.as_str(), body, restart.is_none())?;
         Ok(())
     }
     fn verify_playlist(&mut self, id: &str, original: &[Media]) -> Result<String> {
@@ -1082,6 +1099,40 @@ mod tests {
             assert_eq!(sent.len(), 1);
             assert!(sent[0].0.starts_with("GET /v1/me/player "));
         }
+    }
+
+    #[test]
+    fn expired_restart_waits_for_fresh_playback_instead_of_replaying_the_seek() {
+        let mut data = json!({
+            "device":{"id":"laptop"},
+            "item":{"uri":"spotify:track:0123456789012345678901","name":"First","duration_ms":120000},
+            "actions":{"disallows":{"skipping_prev":true}}
+        });
+        let displayed = parse::playback(&data).unwrap();
+        let before = data.to_string();
+        data["item"]["uri"] = json!("spotify:track:0123456789012345678902");
+        data["actions"]["disallows"]["skipping_prev"] = json!(false);
+        let (mut api, worker) = script(vec![
+            ("200 OK", &before),
+            ("401 Unauthorized", ""),
+            ("200 OK", &data.to_string()),
+        ]);
+        let error = api.control(&Control::Previous, &displayed).unwrap_err();
+        assert!(error.to_string().contains("Try Previous again"));
+        // The UI polls on a failed command. Supply a renewed fixture token
+        // for that poll without contacting the real token service.
+        api.auth = Auth::fixture();
+        let fresh = api.playback().unwrap().unwrap();
+        assert!(!fresh.same(displayed.item.as_ref().unwrap()));
+        assert!(fresh.permits(&Control::Previous));
+        let requests = worker.join().unwrap();
+        assert!(requests[0].0.starts_with("GET /v1/me/player "));
+        assert!(
+            requests[1]
+                .0
+                .starts_with("PUT /v1/me/player/seek?position_ms=1&device_id=laptop ")
+        );
+        assert!(requests[2].0.starts_with("GET /v1/me/player "));
     }
 
     #[test]
