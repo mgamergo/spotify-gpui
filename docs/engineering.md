@@ -1,56 +1,41 @@
-# Engineering plan for spotify-gpui
+# Engineering guide
 
-The [product goals](product.md) define the acceptance targets. Phase 0 is approved. See the [feasibility report](phase-0.md) for evidence and open constraints.
+The [product goals](product.md) set the priorities. The [playback investigation](phase-0.md) found a working official controller path. The current build implements that fallback. [Release verification](verification.md) covers the evidence and outstanding limitations.
 
-## Process and playback
+## Processes and ownership
 
-Ship one Rust executable with a native GPUI interface. Keep the window lifecycle separate from playback so closing the window can release graphics resources while music continues. Avoid a permanent daemon and local application server to minimize startup and idle costs.
+One Rust executable contains the GPUI window, playback adapters, library, search, persistence and Linux desktop integration. An existing Spotify player owns the audio and listening session. Closing the last window exits the controller and releases its GPU resources. Launching, restoring a page, browsing devices or quitting never asks Spotify to start or transfer playback.
 
-Keep playback, library, search, Spotify integration, local storage and desktop integration separate inside the process. GPUI reads application state and submits actions. A small playback interface reports current state and available operations so the UI can distinguish standalone playback from remote control. A player that can control another device has not demonstrated standalone playback.
+This keeps a webview and a permanent controller daemon out of the launch path. The trade-off is that listening on the same machine still requires a separate player. Standalone audio would need a permitted source, independent verification of login and full-track playback, and new lifecycle handling for suspend, headphone removal and background audio. That work remains separate from the current adapters.
 
-Evaluate native audio and Spotify Connect control independently. Record account compatibility, permitted uses, reliability, playback quality and cost for each candidate. Reject significant account risks. Do not assume access to a standalone stream from Web API authorization. A browser component remains a last resort subject to the full resource budget.
+## Playback and I/O
 
-## Sign-in and privacy
+- `src/player.rs` models the selected backend, observed position, device restrictions and actions. The UI interpolates progress against a monotonic clock. Requests for seek and volume are sent on release of the slider. The backend remains authoritative.
+- `src/desktop/` attaches to the current owner of Spotify's MPRIS name. It accepts new owners, [property changes and seeks](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html) through a signal listener, coalesces short bursts and periodically checks state as a fallback. The CLI keeps separate, stricter command confirmation for timing experiments.
+- `src/api/` implements the personal [Spotify Web API](https://developer.spotify.com/personal/documentation/web-api). Library reads follow same-origin cursors, cap local batches and handle missing tracks. Artist album queries request [ten records per page](https://developer.spotify.com/personal/documentation/web-api/reference/get-an-artists-albums). Device transfers are explicit. [Playback](https://developer.spotify.com/personal/documentation/web-api/reference/pause-a-users-playback) and [enqueue requests](https://developer.spotify.com/personal/documentation/web-api/reference/add-to-queue) require the displayed device ID. A playlist move checks the source track and sends the current [snapshot ID](https://developer.spotify.com/personal/documentation/web-api/reference/reorder-or-replace-playlists-items). Before a [playlist removal](https://developer.spotify.com/personal/documentation/web-api/reference/remove-items-playlist), the worker compares the full sequence of URIs and a stable snapshot with the list the user saw. It submits the verified snapshot ID or stops for a fresh selection. Like changes verify server membership before offering an inverse action.
+- `src/runtime.rs` sends blocking HTTP and D-Bus work to separate workers. The web worker serializes requests, prioritizes commands over bulk reads, collapses obsolete searches and preserves intentional repeated enqueues. One request already in flight can delay a command. An HTTP 429 suppresses further requests during the retry period. The worker does not retry failed writes automatically on reconnect.
+- `src/shell/` handles session-bus activation, tray menus, opt-in notifications and a conditional Connect MPRIS session. The controller advertises that session only when a controllable remote track exists without an attached Spotify desktop player. Niri IPC targets this process's windows for focus and mini-player placement. Other desktops handle ordinary window resize requests.
 
-Use Spotify's [authorization code flow with PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow) through the default browser. Store persistent credentials in the desktop keyring. Keep tokens out of SQLite, logs and configuration. Do not bundle a client secret. Evaluate any separate playback authentication independently.
+A remote session returned by Spotify takes precedence over the desktop snapshot. With no active remote session, a running desktop player can still supply transport controls. The local queue is an editable plan for the next explicit playback command. The [queue reported by Spotify](https://developer.spotify.com/personal/documentation/web-api/reference/get-queue) can also contain context tracks. A device change invalidates the queue. While the panel is open the next playback poll refreshes the queue even when the track is unchanged. Reordering or clearing the local queue never rewrites that external queue.
 
-No analytics, application advertising, mandatory telemetry, external crash reporting or application-owned cloud backend. Contact only services needed for requested features. Bound diagnostic logs locally and redact sensitive information.
+## Sign-in, privacy and storage
 
-## Storage and responsiveness
+`src/connect.rs` handles [authorization code with PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow). A per-attempt state nonce and verifier are generated from OS randomness. The callback uses a short-lived loopback listener. The CLI probe requests read-only state. The UI requests the additional library, playlist and playback scopes listed in `src/api/auth.rs`. The access token stays in memory. A refresh token and public client ID can be saved via Secret Service. The application contains no bundled client secret.
 
-Use SQLite for preferences, keybindings, navigation state and permitted queue state. A single store avoids synchronizing duplicate preferences between a file and Settings. Temporary metadata and its search index must expire together. Store artwork separately in a bounded disk cache. Respect the [Spotify Developer Terms](https://developer.spotify.com/terms) on caching and deletion. Do not build a permanent mirror of the library.
+`src/storage.rs` stores preferences and a short-lived browsing session in SQLite. After the single-instance check, a short-lived worker reads SQLite and builds the local search index while GPUI sets up graphics. The window takes ownership of that result before the first frame. This prevents a late cache restore from overwriting user actions. A background writer drains pending updates on close. Recent metadata has a six-hour lifetime, up to 60 pages, a 12 MiB total serialized page budget and an 8 MiB single-entry cap. The queue and navigation session expire separately. Disabling session restoration removes its entry. The database limits describe payloads, independent of filesystem overhead. The app checks a digest of the account identifier before reusing data across logins. Clearing data erases the cache and the derived search state. The app has no analytics, external crash reporter or cloud backend.
 
-Keep network calls off the UI thread. Deduplicate identical reads, prioritize the current view and cancel obsolete work when possible. Discard late results that would replace a newer view. Respect quotas and server retry guidance. Preserve intentional repeated actions such as queuing the same track twice.
+`src/catalog.rs` uses one in-memory index for URI lookups and fuzzy searches over loaded items. Cache eviction preserves the order of equally ranked matches. Page snapshots use shared references and copy on local sort or filter. The [search benchmark](verification.md) generates 100,000 tracks in memory. It never mirrors a personal library. `src/ui/art.rs` uses three download workers, a bounded request channel, restricted HTTPS artwork sources, decoder size limits and an 88-entry texture cache. The disk artwork cache has a 48 MiB budget and six-hour freshness checks. A generation counter prevents delayed downloads from repopulating a cleared cache. See the [Spotify Developer Terms](https://developer.spotify.com/terms).
 
-## Memory experiments
+## Interface
 
-These allocations divide the 120 MB active stretch goal. Replace estimates with release-build measurements as each component arrives. Track GPU allocations separately and count required helpers in the full application budget.
+`src/ui/` owns only the active view, navigation history, selections and lightweight playback state. Long lists use GPUI uniform lists. Search starts with local matches, waits 280 ms before requesting catalog results and discards responses for a different query. The keyboard registry backs the command palette, hover hints and editable bindings. The text input supports the clipboard, cursor selection, Unicode boundaries and IME composition.
 
-| Component | Initial estimate |
-| --- | ---: |
-| GPUI and rendering | 35 MB |
-| Playback and audio buffers | 20 MB |
-| Metadata and application state | 15 MB |
-| Search | 10 MB |
-| Decoded artwork | 25 MB |
-| Runtime and other overhead | 15 MB |
-| Total | 120 MB |
+Playlist and queue mutations live in `src/ui/edits/`. The controller supports undo for changes it can reverse reliably. A playlist with unavailable or missing items cannot be reordered as though every position were visible. Multi-item creation uploads chunks of up to 100. A failure after creating a playlist can leave a partly populated playlist on Spotify. The UI asks for a refresh before retrying.
 
-Virtualize long lists, decode images near their display size and bound memory caches. Check that navigating through many pages and closing the main window release unused resources.
+The demo skips sign-in, SQLite, desktop playback workers and media registration. It uses fictional artwork, tracks and simulated progress. The demo's original song has timed text. The real playback mode supports a local text reader and links to Spotify. Avoid third-party synchronized lyric sources under [Spotify's developer policy](https://developer.spotify.com/personal/documentation/policy).
 
-## Milestones
+## Build and desktop packaging
 
-Measure performance and run regression checks at each phase. Initially distribute a native release binary with an icon, desktop entry and launcher integration. Leave AppImage and Flatpak for later. Avoid a background updater.
+The release profile is intended for iteration. The `dist` profile uses thin LTO, eight code generation units and symbol stripping. `scripts/install.sh` installs a user-local binary, launcher and SVG. The optional Vulkan driver profile is applied by re-executing the process before GPUI initialization. The controller restores the caller's original graphics and allocator environment when opening Spotify or the browser. Automatic GPU discovery remains the default. If GPUI cannot open a window with the selected driver, the process restores the original environment and retries once.
 
-| Phase | Outcome |
-| --- | --- |
-| 0 | Establish playback feasibility, account compatibility, permissions and audio quality. |
-| 1 | Benchmark GPUI rendering, startup and resource use. |
-| 2 | Implement sign-in, library access and temporary caching. |
-| 3 | Deliver a functional player and playback controls. |
-| 4 | Add search, navigation and customizable keyboard shortcuts. |
-| 5 | Add playlists, queue management and Spotify Connect where supported. |
-| 6 | Integrate Linux media controls and background playback. |
-| 7 | Add the mini player, lyrics where available and secondary features. |
-| 8 | Explore themes and refine the interface. |
-| 9 | Profile the complete application and package it. |
+See [the README](../README.md) for launch modes, commands and the test sequence. AppImage, Flatpak, Windows, public packaging and an updater are outside this personal Linux build.
