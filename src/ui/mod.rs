@@ -84,8 +84,7 @@ pub fn run(mode: Mode) {
             },
         );
         if let Err(e) = window {
-            eprintln!("Could not open window: {e}");
-            cx.quit();
+            crate::launch::window_failed(e);
         }
         cx.activate(true);
     });

@@ -38,7 +38,7 @@ pub fn with_driver(path: &str, args: &[String]) -> Result<()> {
     Err(cmd.env("SPOTIFY_GPUI_PROFILE", "1").exec().into())
 }
 
-pub fn external(name: &str) -> Command {
+pub fn external(name: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(name);
     if env::var_os("SPOTIFY_GPUI_PROFILE").is_some() {
         cmd.env_remove("SPOTIFY_GPUI_PROFILE");
@@ -53,6 +53,24 @@ pub fn external(name: &str) -> Command {
         }
     }
     cmd
+}
+
+fn automatic_graphics() -> Option<Command> {
+    env::var_os("SPOTIFY_GPUI_PROFILE")?;
+    // with_driver consumed the flag. Restoring the original environment also
+    // removes the profile marker, so a failed automatic launch cannot loop.
+    let mut retry = external(env::current_exe().ok()?);
+    retry.args(env::args_os().skip(1));
+    Some(retry)
+}
+
+pub fn window_failed(error: impl std::fmt::Display) -> ! {
+    eprintln!("Could not open window: {error}");
+    if let Some(mut retry) = automatic_graphics() {
+        eprintln!("Retrying with automatic GPU selection.");
+        eprintln!("Could not restart spotify-gpui: {}", retry.exec());
+    }
+    std::process::exit(1)
 }
 
 pub fn spotify(uri: Option<&str>) -> bool {
@@ -152,5 +170,28 @@ mod tests {
             assert!(get(key).is_none());
         }
         assert!(command.get_args().next().is_none());
+        let retry = automatic_graphics().expect("active profile can retry");
+        assert_eq!(retry.get_program(), env::current_exe().unwrap());
+        assert!(retry.get_args().eq(env::args_os().skip(1)));
+        assert!(retry.get_envs().eq(command.get_envs()));
+    }
+
+    #[test]
+    fn automatic_graphics_failure_has_no_further_retry() {
+        if env::var_os("SPOTIFY_GPUI_PROFILE").is_none() {
+            assert!(automatic_graphics().is_none());
+        } else {
+            assert!(
+                Command::new(env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "launch::tests::automatic_graphics_failure_has_no_further_retry"
+                    ])
+                    .env_remove("SPOTIFY_GPUI_PROFILE")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
     }
 }
