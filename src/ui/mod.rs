@@ -1,3 +1,4 @@
+mod lyrics;
 use crate::shell::{Launch, Shell};
 mod collection;
 mod connection;
@@ -101,6 +102,7 @@ struct Music {
     focus: FocusHandle,
     mode: Mode,
     prefs: Preferences,
+    lyrics: lyrics::Lyrics,
     db: Option<Storage>,
     connection: Connection,
     shell: Option<Shell>,
@@ -205,6 +207,11 @@ impl Music {
             mode,
             catalog,
             prefs,
+            lyrics: if normal {
+                lyrics::Lyrics::default()
+            } else {
+                lyrics::Lyrics::demo()
+            },
             db,
             connection: Connection::default(),
             shell: None,
@@ -466,7 +473,10 @@ impl Render for Music {
             .font_family("Noto Sans")
             .text_color(p.ink)
             .bg(p.base);
-        let root = if self.prefs.compact {
+        let root = if self.lyrics.expanded {
+            root.child(self.lyrics_view(true, window, p, cx))
+                .child(self.footer(p, cx))
+        } else if self.prefs.compact {
             root.child(self.mini_view(window, p, cx))
         } else {
             root.child(self.header(p, cx))
@@ -499,7 +509,7 @@ impl Render for Music {
                         })
                         .when_some(self.panel, |v, panel| {
                             v.when(!narrow, |v| v.child(self.resize_bar(true, p, cx)))
-                                .child(self.panel_view(panel, p, cx))
+                                .child(self.panel_view(panel, window, p, cx))
                         }),
                 )
                 .child(self.footer(p, cx))

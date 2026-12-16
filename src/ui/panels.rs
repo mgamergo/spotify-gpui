@@ -2,7 +2,19 @@ use super::settings::paragraph;
 use super::*;
 
 impl Music {
-    pub(super) fn panel_view(&self, panel: Panel, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn panel_view(
+        &self,
+        panel: Panel,
+        window: &mut Window,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if panel == Panel::Lyrics {
+            return col()
+                .w(px(self.right_width()))
+                .flex_shrink_0()
+                .child(self.lyrics_view(false, window, p, cx));
+        }
         let heading = match panel {
             Panel::NowPlaying => "Now playing",
             Panel::Queue => "Queue",
@@ -226,9 +238,7 @@ impl Music {
                     body = body.child(paragraph("Device transfers are disabled in the demo.", p));
                 }
             }
-            Panel::Lyrics => {
-                body = body.child(paragraph("No lyrics available for this track.", p));
-            }
+            Panel::Lyrics => unreachable!(),
             Panel::NowPlaying => {
                 if !self.player.device.is_empty() {
                     body = body.child(

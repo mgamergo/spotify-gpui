@@ -51,7 +51,7 @@ pub struct Preferences {
     pub compact: bool,
     pub pins: Vec<String>,
     pub volume: u8,
-    pub pause_disconnect: bool,
+    pub lyric_size: f32,
 }
 
 impl Default for Preferences {
@@ -68,7 +68,7 @@ impl Default for Preferences {
             compact: false,
             pins: vec![],
             volume: 65,
-            pause_disconnect: true,
+            lyric_size: 18.,
         }
     }
 }

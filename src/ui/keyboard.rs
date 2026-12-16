@@ -264,6 +264,36 @@ impl Music {
         self.perform(cmd, window, cx);
     }
     pub(super) fn perform(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lyrics.expanded
+            && matches!(cmd, Dismiss | Lyrics | Mini | Search | Settings | Palette)
+        {
+            self.expand_lyrics(window, cx);
+            if matches!(cmd, Dismiss | Lyrics) {
+                return;
+            }
+        }
+        if self.prefs.compact
+            && matches!(
+                cmd,
+                Search
+                    | Palette
+                    | Library
+                    | Home
+                    | NewPlaylist
+                    | Settings
+                    | Devices
+                    | Queue
+                    | Lyrics
+                    | NowPlaying
+                    | UpNext
+                    | Albums
+                    | Liked
+                    | Recent
+                    | Playlists
+            )
+        {
+            self.mini(window, cx);
+        }
         match cmd {
             Search | Palette => self.search(cmd == Palette, window, cx),
             Toggle => self.control(Control::Toggle, cx),
