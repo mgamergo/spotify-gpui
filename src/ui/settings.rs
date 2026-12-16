@@ -324,7 +324,7 @@ impl Music {
                 .border_b_1()
                 .border_color(p.rule)
                 .child(label(title, 14., p.ink).flex_1().min_w(px(150.)));
-            if self.recording == Some(cmd) {
+            if self.recording.is_some_and(|(target, _)| target == cmd) {
                 entry = entry.child(bold("Press a shortcut…", 14., p.accent)).child(
                     icon_button("cancel-bind", "close", p.sub).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -347,8 +347,7 @@ impl Music {
                                     .pl_3()
                                     .py_1()
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.recording = Some(cmd);
-                                        this.add_binding = false;
+                                        this.recording = Some((cmd, Some(index)));
                                         this.focus.focus(window, cx);
                                         cx.notify()
                                     })),
@@ -364,8 +363,7 @@ impl Music {
                 }
                 entry = entry.child(icon_button("bind", "plus", p.sub).on_click(cx.listener(
                     move |this, _, window, cx| {
-                        this.recording = Some(cmd);
-                        this.add_binding = true;
+                        this.recording = Some((cmd, None));
                         this.focus.focus(window, cx);
                         cx.notify();
                     },

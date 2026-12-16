@@ -117,18 +117,14 @@ impl Command {
             .find(|(cmd, _, _)| cmd.keys(prefs).split_whitespace().any(|s| s == key))
             .map(|r| r.0)
     }
-    pub fn bind(self, key: &str, prefs: &mut Preferences, append: bool) -> Result<(), Self> {
-        if let Some(other) = Self::bound(key, prefs)
-            && self != other
-        {
-            return Err(other);
+    pub fn bind(self, key: &str, prefs: &mut Preferences, slot: Option<usize>) -> Result<(), Self> {
+        if let Some(other) = Self::bound(key, prefs) {
+            return if self == other { Ok(()) } else { Err(other) };
         }
-        let mut keys = if append {
-            self.keys(prefs).split_whitespace().collect::<Vec<_>>()
+        let mut keys = self.keys(prefs).split_whitespace().collect::<Vec<_>>();
+        if let Some(existing) = slot.and_then(|index| keys.get_mut(index)) {
+            *existing = key;
         } else {
-            vec![]
-        };
-        if !keys.contains(&key) {
             keys.push(key);
         }
         prefs.bindings.insert(self.id(), keys.join(" "));
@@ -190,12 +186,12 @@ impl Music {
     }
     pub(super) fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.unparse(OperatingSystem::Linux).to_lowercase();
-        if let Some(cmd) = self.recording {
+        if let Some((cmd, slot)) = self.recording {
             if e.is_held {
                 return;
             }
             if key != "escape" {
-                if let Err(other) = cmd.bind(&key, &mut self.prefs, self.add_binding) {
+                if let Err(other) = cmd.bind(&key, &mut self.prefs, slot) {
                     self.notice(
                         format!("{} already uses {}", other.title(), pretty(&key)),
                         cx,
@@ -404,6 +400,20 @@ impl Music {
 mod tests {
     use super::{COMMANDS, Command, Preferences};
     #[test]
+    fn editing_a_single_shortcut_keeps_its_siblings_and_order() {
+        let mut pref = Preferences::default();
+        assert_eq!(Command::Down.keys(&pref), "j down");
+        Command::Down.bind("n", &mut pref, Some(0)).unwrap();
+        assert_eq!(Command::Down.keys(&pref), "n down");
+        Command::Down.bind("down", &mut pref, Some(0)).unwrap();
+        assert_eq!(Command::Down.keys(&pref), "n down");
+        assert_eq!(
+            Command::Down.bind("space", &mut pref, Some(1)),
+            Err(Command::Toggle)
+        );
+        assert_eq!(Command::Down.keys(&pref), "n down");
+    }
+    #[test]
     fn default_shortcuts_are_unique_and_all_actions_are_rebindable() {
         let mut pref = Preferences::default();
         for (command, _, keys) in COMMANDS {
@@ -412,16 +422,16 @@ mod tests {
             }
         }
         assert_eq!(
-            Command::Next.bind("space", &mut pref, true),
+            Command::Next.bind("space", &mut pref, None),
             Err(Command::Toggle)
         );
-        Command::Next.bind("n", &mut pref, true).unwrap();
+        Command::Next.bind("n", &mut pref, None).unwrap();
         for key in ["n", "ctrl-right"] {
             assert_eq!(Command::bound(key, &pref), Some(Command::Next));
         }
         Command::Next.unbind("ctrl-right", &mut pref);
         assert!(Command::bound("ctrl-right", &pref).is_none());
-        Command::Next.bind("ctrl-x", &mut pref, false).unwrap();
+        Command::Next.bind("ctrl-x", &mut pref, Some(0)).unwrap();
         assert!(Command::bound("n", &pref).is_none());
         pref.bindings.clear();
         assert_eq!(Command::bound("ctrl-right", &pref), Some(Command::Next));

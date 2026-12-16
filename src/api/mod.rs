@@ -39,11 +39,18 @@ pub enum Edit {
     },
     Move {
         playlist: Media,
+        track: Media,
         from: usize,
         to: usize,
     },
     Enqueue(Media),
     Transfer(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Applied,
+    AlreadySet,
 }
 
 #[derive(Clone, Debug)]
@@ -366,10 +373,13 @@ impl SpotifyApi {
         self.send(method, &format!("me/player/{path}"), body)?;
         Ok(())
     }
-    pub fn edit(&mut self, edit: &Edit) -> Result<()> {
+    pub fn edit(&mut self, edit: &Edit) -> Result<Effect> {
         match edit {
             Edit::Like(item, save) => {
-                id(&item.uri, Kind::Track)?;
+                // A stale hollow heart must never offer an undo that deletes an existing like.
+                if self.saved(std::slice::from_ref(&item.uri))?[0] == *save {
+                    return Ok(Effect::AlreadySet);
+                }
                 self.send(
                     if *save { Method::PUT } else { Method::DELETE },
                     &format!("me/library?uris={}", item.uri),
@@ -464,17 +474,36 @@ impl SpotifyApi {
                     Some(json!({"items":items})),
                 )?;
             }
-            Edit::Move { playlist, from, to } => {
+            Edit::Move {
+                playlist,
+                track,
+                from,
+                to,
+            } => {
                 let id = id(&playlist.uri, Kind::Playlist)?;
+                // A positional edit can move a different song after a change on another device.
+                let version = self.get(&format!("playlists/{id}?fields=snapshot_id"))?;
+                let snapshot = version["snapshot_id"]
+                    .as_str()
+                    .context("Refresh the playlist before reordering")?;
+                let row = self.get(&format!("playlists/{id}/items?offset={from}&limit=1"))?;
+                let actual = parse::page(&row, None);
+                ensure!(
+                    actual.first().is_some_and(|item| item.uri == track.uri)
+                        && row["total"]
+                            .as_u64()
+                            .is_some_and(|total| (*to as u64) < total),
+                    "The playlist changed on Spotify. Refresh it before reordering."
+                );
                 let before = if to > from { to + 1 } else { *to };
                 self.send(
                     Method::PUT,
                     &format!("playlists/{id}/items"),
-                    Some(json!({"range_start":from,"insert_before":before,"range_length":1})),
+                    Some(json!({"range_start":from,"insert_before":before,"range_length":1,"snapshot_id":snapshot})),
                 )?;
             }
         }
-        Ok(())
+        Ok(Effect::Applied)
     }
 }
 
@@ -495,36 +524,46 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-    fn fixture(
-        status: &'static str,
-        body: &'static str,
-    ) -> (SpotifyApi, thread::JoinHandle<(String, String)>) {
+    type Requests = thread::JoinHandle<Vec<(String, String)>>;
+
+    fn fixture(status: &'static str, body: &'static str) -> (SpotifyApi, Requests) {
+        script(vec![(status, body)])
+    }
+
+    fn script(replies: Vec<(&'static str, &'static str)>) -> (SpotifyApi, Requests) {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1/", server.local_addr().unwrap());
         let worker = thread::spawn(move || {
-            let (mut stream, _) = server.accept().unwrap();
-            let mut reader = BufReader::new(&stream);
-            let mut path = String::new();
-            reader.read_line(&mut path).unwrap();
-            let mut length = 0;
-            let mut auth = false;
-            for line in reader.by_ref().lines() {
-                let line = line.unwrap().to_lowercase();
-                if line.is_empty() {
-                    break;
+            let mut requests = vec![];
+            for (status, body) in replies {
+                let (mut stream, _) = server.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut path = String::new();
+                reader.read_line(&mut path).unwrap();
+                let mut length = 0;
+                let mut auth = false;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(s) = line.strip_prefix("content-length: ") {
+                        length = s.parse().unwrap();
+                    }
+                    if line == "authorization: bearer fixture" {
+                        auth = true;
+                    }
                 }
-                if let Some(s) = line.strip_prefix("content-length: ") {
-                    length = s.parse().unwrap();
-                }
-                if line == "authorization: bearer fixture" {
-                    auth = true;
-                }
+                assert!(auth);
+                let mut content = vec![0; length];
+                reader.read_exact(&mut content).unwrap();
+                write!(stream,"HTTP/1.1 {status}\r\nConnection: close\r\nRetry-After: 13\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+                requests.push((path, String::from_utf8(content).unwrap()));
             }
-            assert!(auth);
-            let mut content = vec![0; length];
-            reader.read_exact(&mut content).unwrap();
-            write!(stream,"HTTP/1.1 {status}\r\nConnection: close\r\nRetry-After: 13\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
-            (path, String::from_utf8(content).unwrap())
+            requests
         });
         (
             SpotifyApi {
@@ -581,7 +620,7 @@ mod tests {
     fn playback_transfer_does_not_force_play() {
         let (mut api, worker) = fixture("204 No Content", "");
         api.edit(&Edit::Transfer("speaker".into())).unwrap();
-        let (method, body) = worker.join().unwrap();
+        let (method, body) = worker.join().unwrap().remove(0);
         assert!(method.starts_with("PUT /v1/me/player "));
         assert_eq!(
             serde_json::from_str::<Value>(&body).unwrap(),
@@ -596,7 +635,7 @@ mod tests {
         ];
         let (mut api, worker) = fixture("200 OK", "[false,true]");
         assert_eq!(api.saved(&uris).unwrap(), vec![false, true]);
-        let path = worker.join().unwrap().0;
+        let path = worker.join().unwrap()[0].0.clone();
         assert!(path.starts_with("GET /v1/me/library/contains?uris=spotify%3Atrack%3A"));
         let (mut api, worker) = fixture("200 OK", "[true]");
         assert!(api.saved(&uris).is_err());
@@ -613,11 +652,180 @@ mod tests {
         assert!(page.next.is_none());
         assert_eq!(page.total, Some(2));
         assert!(
+            worker.join().unwrap()[0]
+                .0
+                .starts_with("GET /v1/me/tracks?limit=50 ")
+        );
+    }
+
+    fn track() -> Media {
+        parse::item(&json!({"uri":"spotify:track:0123456789012345678901","name":"Test song"}))
+            .unwrap()
+    }
+    fn playlist() -> Media {
+        parse::item(&json!({"uri":"spotify:playlist:2123456789012345678901","name":"Reading"}))
+            .unwrap()
+    }
+    fn json_body(request: &(String, String)) -> Value {
+        serde_json::from_str(&request.1).unwrap()
+    }
+
+    #[test]
+    fn existing_like_is_not_an_undoable_change() {
+        let (mut api, worker) = fixture("200 OK", "[true]");
+        assert_eq!(
+            api.edit(&Edit::Like(track(), true)).unwrap(),
+            Effect::AlreadySet
+        );
+        assert_eq!(worker.join().unwrap().len(), 1);
+        let (mut api, worker) = script(vec![("200 OK", "[true]"), ("204 No Content", "")]);
+        assert_eq!(
+            api.edit(&Edit::Like(track(), false)).unwrap(),
+            Effect::Applied
+        );
+        let requests = worker.join().unwrap();
+        assert!(
+            requests[1]
+                .0
+                .starts_with("DELETE /v1/me/library?uris=spotify:track:0123456789012345678901 ")
+        );
+    }
+
+    #[test]
+    fn reorder_pins_the_current_track_and_uses_snapshot_and_spotify_offsets() {
+        let edit = Edit::Move {
+            playlist: playlist(),
+            track: track(),
+            from: 1,
+            to: 3,
+        };
+        let (mut api, worker) = script(vec![
+            ("200 OK", r#"{"snapshot_id":"v1"}"#),
+            (
+                "200 OK",
+                r#"{"total":4,"items":[{"item":{"uri":"spotify:track:0123456789012345678901","name":"Tune"}}]}"#,
+            ),
+            ("200 OK", r#"{"snapshot_id":"v2"}"#),
+        ]);
+        api.edit(&edit).unwrap();
+        let requests = worker.join().unwrap();
+        assert!(requests[0].0.contains("?fields=snapshot_id"));
+        assert!(requests[1].0.contains("/items?offset=1&limit=1"));
+        assert!(
+            requests[2]
+                .0
+                .starts_with("PUT /v1/playlists/2123456789012345678901/items ")
+        );
+        assert_eq!(
+            json_body(&requests[2]),
+            json!({"range_start":1,"range_length":1,"insert_before":4,"snapshot_id":"v1"})
+        );
+        let (mut api, worker) = script(vec![
+            ("200 OK", r#"{"snapshot_id":"v2"}"#),
+            (
+                "200 OK",
+                r#"{"total":4,"items":[{"item":{"uri":"spotify:track:1123456789012345678901","name":"Changed"}}]}"#,
+            ),
+        ]);
+        assert!(api.edit(&edit).unwrap_err().to_string().contains("changed"));
+        assert!(
             worker
                 .join()
                 .unwrap()
+                .iter()
+                .all(|(path, _)| path.starts_with("GET "))
+        );
+    }
+
+    #[test]
+    fn private_playlist_creation_chunks_preserve_intentional_duplicates() {
+        let (mut api, worker) = script(vec![
+            (
+                "201 Created",
+                r#"{"uri":"spotify:playlist:2123456789012345678901"}"#,
+            ),
+            ("201 Created", "{}"),
+            ("201 Created", "{}"),
+        ]);
+        api.edit(&Edit::Create {
+            title: "New".into(),
+            description: "Books".into(),
+            tracks: vec![track(); 101],
+        })
+        .unwrap();
+        let requests = worker.join().unwrap();
+        assert!(requests[0].0.starts_with("POST /v1/me/playlists "));
+        assert_eq!(
+            json_body(&requests[0]),
+            json!({"public":false,"description":"Books","name":"New"})
+        );
+        for (request, count) in requests[1..].iter().zip([100, 1]) {
+            assert!(
+                request
+                    .0
+                    .starts_with("POST /v1/playlists/2123456789012345678901/items ")
+            );
+            assert_eq!(
+                json_body(request),
+                json!({"uris":vec![track().uri.clone();count]})
+            );
+        }
+    }
+
+    #[test]
+    fn playlist_removal_uses_items_and_reinsertion_has_an_explicit_position() {
+        let (mut api, worker) = script(vec![("200 OK", "{}"), ("201 Created", "{}")]);
+        api.edit(&Edit::Remove {
+            playlist: playlist(),
+            tracks: vec![track()],
+        })
+        .unwrap();
+        api.edit(&Edit::Add {
+            playlist: playlist(),
+            tracks: vec![track()],
+            position: Some(4),
+        })
+        .unwrap();
+        let requests = worker.join().unwrap();
+        assert!(
+            requests[0]
                 .0
-                .starts_with("GET /v1/me/tracks?limit=50 ")
+                .starts_with("DELETE /v1/playlists/2123456789012345678901/items ")
+        );
+        assert_eq!(
+            json_body(&requests[0]),
+            json!({"items":[{"uri":track().uri}]})
+        );
+        assert_eq!(
+            json_body(&requests[1]),
+            json!({"uris":[track().uri],"position":4})
+        );
+    }
+
+    #[test]
+    fn play_context_and_custom_queue_use_distinct_playback_requests() {
+        let (mut api, worker) = script(vec![("204 No Content", ""), ("204 No Content", "")]);
+        let state = Playback::default();
+        api.control(
+            &Control::Context(playlist().uri.clone(), Some(track())),
+            &state,
+        )
+        .unwrap();
+        api.control(&Control::Sequence(vec![track(), track()]), &state)
+            .unwrap();
+        let requests = worker.join().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|(path, _)| path.starts_with("PUT /v1/me/player/play "))
+        );
+        assert_eq!(
+            json_body(&requests[0]),
+            json!({"context_uri":playlist().uri,"offset":{"uri":track().uri}})
+        );
+        assert_eq!(
+            json_body(&requests[1]),
+            json!({"uris":[track().uri,track().uri]})
         );
     }
 }

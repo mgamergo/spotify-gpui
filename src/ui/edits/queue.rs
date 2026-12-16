@@ -175,7 +175,15 @@ impl Music {
                 self.notice("Load the complete playlist before reordering", cx);
                 return;
             }
-            self.edit(Edit::Move { playlist, from, to }, cx)
+            self.edit(
+                Edit::Move {
+                    playlist,
+                    track: self.rows[from].clone(),
+                    from,
+                    to,
+                },
+                cx,
+            )
         }
     }
     pub(in crate::ui) fn play_list(&mut self, random: bool, cx: &mut Context<Self>) {

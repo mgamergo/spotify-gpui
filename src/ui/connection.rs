@@ -36,6 +36,13 @@ impl Connection {
 }
 
 impl Music {
+    pub(super) fn library_cache(&self) -> Option<&crate::storage_writer::Writer> {
+        self.db.as_ref().filter(|_| {
+            self.connection.profile.as_ref().is_some_and(|p| p.saved)
+                && !self.connection.logging_out
+        })
+    }
+
     pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
         let (tx, rx) = async_channel::unbounded();
         self.connection.runtime = Some(Runtime::start(tx));
@@ -356,7 +363,7 @@ impl Music {
                             vec![]
                         };
                         items.extend(batch.items);
-                        if let Some(db) = &self.db {
+                        if let Some(db) = self.library_cache() {
                             let _ = db.store_page(&page, &items);
                         }
                         self.catalog.insert(page.clone(), items);
@@ -438,8 +445,10 @@ impl Music {
                 }
             }
             Event::Desktop(state) => {
+                let before = self.connection.desktop.is_some();
+                self.connection.desktop = state.clone();
                 if self.connection.connect.is_none() {
-                    let next = state.clone().unwrap_or_default();
+                    let next = state.unwrap_or_default();
                     if next.item == self.player.item
                         && next.playing == self.player.playing
                         && next.volume == self.player.volume
@@ -452,8 +461,6 @@ impl Music {
                     }
                     self.replace_playback(next, cx);
                 }
-                let before = self.connection.desktop.is_some();
-                self.connection.desktop = state;
                 if self.connection.connect.is_some()
                     && before != self.connection.desktop.is_some()
                     && let Some(shell) = &self.shell
@@ -488,7 +495,7 @@ impl Music {
                     self.connection.writing = false;
                 }
                 match result {
-                    Ok(()) => self.apply_edit(edit, cx),
+                    Ok(effect) => self.apply_edit(edit, effect, cx),
                     Err(e) => self.notice(e.to_string(), cx),
                 }
             }

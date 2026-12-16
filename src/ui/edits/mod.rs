@@ -55,7 +55,7 @@ impl Music {
             return;
         }
         if matches!(self.mode, Mode::Demo(_)) {
-            self.apply_edit(edit, cx);
+            self.apply_edit(edit, crate::api::Effect::Applied, cx);
             return;
         }
         let ordered = !matches!(edit, Edit::Enqueue(_));
@@ -87,7 +87,7 @@ impl Music {
         }
     }
     fn replace_list(&mut self, page: Page, items: Vec<Media>) {
-        if let Some(db) = &self.db {
+        if let Some(db) = self.library_cache() {
             let _ = db.store_page(&page, &items);
         }
         self.catalog.insert(page.clone(), items);
@@ -104,7 +104,12 @@ impl Music {
         }
         self.replace_list(Page::Playlists, lists);
     }
-    pub(super) fn apply_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
+    pub(super) fn apply_edit(
+        &mut self,
+        edit: Edit,
+        effect: crate::api::Effect,
+        cx: &mut Context<Self>,
+    ) {
         self.undo = None;
         match edit {
             Edit::Like(item, save) => {
@@ -112,18 +117,22 @@ impl Music {
                 self.connection
                     .checked
                     .insert(item.uri.clone(), (Instant::now(), save));
-                if let Some(db) = &self.db {
+                if let Some(db) = self.library_cache() {
                     let _ = db.store_page(&Page::Liked, self.catalog.list(&Page::Liked));
                 }
-                self.undo = Some(Undo::Remote(Edit::Like(item, !save)));
+                let changed = effect == crate::api::Effect::Applied;
+                if changed {
+                    self.undo = Some(Undo::Remote(Edit::Like(item, !save)));
+                }
                 if self.page == Page::Liked || self.page == Page::Search {
                     self.update_rows();
                 }
                 self.notice(
-                    if save {
-                        "Added to Liked Songs"
-                    } else {
-                        "Removed from Liked Songs"
+                    match (changed, save) {
+                        (true, true) => "Added to Liked Songs",
+                        (true, false) => "Removed from Liked Songs",
+                        (false, true) => "Already in Liked Songs",
+                        (false, false) => "Already removed from Liked Songs",
                     },
                     cx,
                 )
@@ -233,10 +242,15 @@ impl Music {
                 self.replace_list(page, list);
                 self.notice(format!("Removed selection from {}", playlist.title), cx);
             }
-            Edit::Move { playlist, from, to } => {
+            Edit::Move {
+                playlist,
+                track,
+                from,
+                to,
+            } => {
                 let page = Page::Open(playlist.uri.clone());
                 let mut list = self.catalog.list(&page).to_vec();
-                if from < list.len() && to < list.len() {
+                if list.get(from).is_some_and(|song| song.uri == track.uri) && to < list.len() {
                     let item = list.remove(from);
                     list.insert(to, item);
                     self.replace_list(page.clone(), list);
@@ -246,6 +260,7 @@ impl Music {
                     }
                     self.undo = Some(Undo::Remote(Edit::Move {
                         playlist,
+                        track,
                         from: to,
                         to: from,
                     }));
@@ -310,7 +325,7 @@ impl Music {
             return;
         }
         let repeated = duplicates(self.catalog.list(page), tracks);
-        if !repeated && self.connection.cursors.contains_key(page) {
+        if self.connection.cursors.contains_key(page) {
             self.request(page.clone(), true, false);
             return;
         }

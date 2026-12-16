@@ -40,7 +40,7 @@ pub enum Event {
     Results(String, Result<Vec<Media>>),
     Found(String, Result<Media>),
     Saved(Vec<String>, Result<Vec<bool>>),
-    Edited(Edit, Result<()>),
+    Edited(Edit, Result<api::Effect>),
     Devices(Result<Vec<Device>>),
     Queue(Result<Vec<Media>>),
     Connect(Result<Option<Playback>>),
@@ -182,6 +182,12 @@ fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
         }
         while let Ok(job) = rx.try_recv() {
             enqueue(&mut pending, job);
+        }
+        if api.is_some()
+            && Instant::now() >= next_poll
+            && !pending.iter().any(|job| matches!(job, Job::Poll))
+        {
+            enqueue(&mut pending, Job::Poll);
         }
         let Some(job) = pending.pop_front() else {
             continue;
