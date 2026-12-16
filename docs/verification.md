@@ -1,6 +1,6 @@
 # Linux release verification
 
-This is a personal Linux controller build. The [Phase 0 investigation](phase-0.md) verified full-track timeline progress using Spotify desktop. Subsequent tests exercised the native client with fictional songs, a simulated desktop player on a private session bus and loopback Web API responses. These tests leave personal Spotify state alone.
+This is a personal Linux controller build. The [Phase 0 investigation](phase-0.md) verified full-track timeline progress using Spotify desktop. Verification covers both a real signed-in Spotify session and fictional data on private test services. Only the live checks can confirm what the service and official player actually do with a request.
 
 ## Results by milestone
 
@@ -8,14 +8,25 @@ This is a personal Linux controller build. The [Phase 0 investigation](phase-0.m
 | --- | --- | --- |
 | 0 · Playback | The official desktop session advanced through a full track and into the next one. Transport commands changed the expected state. | No approved standalone audio source or verified lossless path. |
 | 1 · GPUI | Native rendering, list virtualization and release benchmarks on a 165 Hz Wayland session. | No measurement of physical display scanout. |
-| 2 · Accounts and caching | The fixture verified PKCE, sign-in, renewal, keyring rotation and deletion. Automated tests covered callback cancellation, pagination, membership checks, cache expiry and writer shutdown. | A registered client ID and browser consent are required to test the live personal account and keyring together. |
+| 2 · Accounts and caching | The fixture verified PKCE, sign-in, renewal, keyring rotation and deletion. Automated tests covered callback cancellation, pagination, membership checks, cache expiry and writer shutdown. | The live test reused an approved account in the desktop keyring. The fresh browser consent and sign-out paths used the fixture. |
 | 3 · Playback controls | The native window sent play/pause, seek, volume, next, previous, shuffle, repeat and track URI commands to an isolated player. A stub launcher received the validated URI with the player closed. | Quality, output, playback continuity, autoplay and audio effects remain under the external player's control. |
 | 4 · Navigation | Search replaced an earlier query with Ctrl+K. The palette opened settings tabs. The list and shortcut tests covered Unicode, alternative keys, conflict handling and cached views. | Catalog content varies with account and app access. |
-| 5 · Playlists and queues | Local demo edits and fixtures checked private creation, ordered chunks, duplicate tracks, reordering with a snapshot ID, removal, reinsertion, explicit transfer and custom play order. | Live playlist writes, cover upload and device transfer need an authorized user session. |
-| 6 · Linux integration | Private session-bus tests verified single-instance activation, tray commands, media changes and conditional MPRIS registration. Closing the window left the fake player running. | The compositor decides whether to focus or float a window. The X11 test used Xwayland. A separate GNOME session remains untested. |
+| 5 · Playlists and queues | Local demo edits and fixtures checked private creation, ordered chunks, duplicate tracks, reordering with a snapshot ID, removal, reinsertion, explicit transfer and custom play order. | The live run excluded playlist mutations, cover upload and transfers to a second physical player. |
+| 6 · Linux integration | Private session-bus tests verified single-instance activation, tray commands, media changes and conditional MPRIS registration. Closing the window left the fake player running. | The compositor decides whether to focus or float a window. Window tests used Xwayland and a private X11 display. A separate GNOME session remains untested. |
 | 7 · Secondary features | Niri mini-player entry, return to the previous tile width, timed demo lyrics and lyric position tests. | Spotify lyrics are accessed in the official player. There is no external synchronized feed. |
 | 8 · Appearance | Grove, Iris, Ember and Paper rendered in native windows, including narrow layouts. A nested compositor exercised fractional scaling. | The nested test does not substitute for a mixed-monitor session. |
 | 9 · Packaging | Staged install under a path with spaces, desktop entry validation, actual launcher activation, duplicate launch, restored navigation and automatic recovery after an incompatible graphics selection. | User-local native packaging only. |
+
+## Signed-in playback check
+
+The installed Linux build used an empty temporary cache, an isolated X11 display and the existing desktop keyring. The account, Spotify Web API and official desktop player were real. The main desktop window and library database stayed separate. The test launcher passed a private display and audio environment to the official player.
+
+- With Spotify desktop closed, the app loaded Recently Played, Liked Songs, albums, artists and playlists. Selecting a recent track opened **Where to play**. Opening Spotify desktop refreshed the available devices. The track started after selecting **Play here** for the test computer.
+- Keyboard navigation opened a saved album, a followed artist and an owned playlist. The API returned their contents. Discover loaded and search found the selected song.
+- A desktop URI request switched songs with shuffle enabled. A single-song Web API request left no next track. A URI list could start on a different song. A [collection with a track offset](https://developer.spotify.com/personal/documentation/web-api/reference/start-a-users-playback) kept the requested song and let Next and Previous move through the album.
+- Verification compared the requested song with the official player's reported track ID, title, artist and duration. The playback position advanced, stopped on pause and advanced again after resume. Both ten-second seeks worked. Next changed the track ID and Previous returned to the original track. A separate run used a temporary custom shortcut to play a one-song local queue. Spotify denied skipping back and allowed seeking. Ctrl+Left restarted the same track after more than nine seconds. Both runs ended paused.
+- An early check observed a live stream on the selected Bluetooth headphones. Subsequent checks used a private PipeWire server with silent outputs so the real player could run without affecting system audio. **Use Linux default** moved the real Spotify stream between those test outputs. The controller and PipeWire agreed on its new route. This confirms the software route. It cannot establish what a listener heard or the source quality.
+- The live check did not write library data, change playlists, transfer playback to another physical device or sign the account out. Playing a song can update Recently Played.
 
 ## Isolated account test
 
@@ -27,12 +38,13 @@ The forced Vulkan driver could not create a surface on the Xwayland test display
 
 ## Transport and Linux output checks
 
+- The isolated native window checked delayed desktop discovery, cancelling or replacing a selection, a competing player becoming active, restricted devices and explicit starts on an inactive player. An old player reporting the same song triggered one more read. The next pause went to the chosen device. A delayed transfer acknowledgment left a newer selection and a reopened player list intact.
 - A loopback HTTP server reproduced the missing length header on Next. With the fix, empty Connect writes sent exactly one zero length and retained the displayed device ID. The native window sent one request each for Next, Previous, restart, resume and pause. Disallowing both previous and seek prevented a write.
 - The test server replaced the item, changed the player and changed each permission between the last poll and a restart. Each case stopped before the seek. A separate run rejected the seek with HTTP 401 and advanced playback during token renewal. The window fetched the new state and waited for another action. The next press sent a real Previous command to the fixture.
 - The desktop fixture accepted a restart at position zero only for the expected track. With the previous-track capability disabled, an external MPRIS Previous call left playback alone.
 - An isolated PipeWire server had two virtual outputs and two silent streams. Both streams started on speakers with headphones selected as the default. The installed controller moved the Spotify desktop fixture to headphones and left the browser fixture on speakers. Changing the stream or default before clicking invalidated the action. Changing `PULSE_SERVER` did not override the local socket.
 
-These checks exercise the native UI, request format, and routing policy. They cannot establish that an individual Spotify session accepted a skip, or which device produced audible sound in a past session.
+These isolated checks cover request formatting, unavailable operations and races that would be disruptive to force on a personal session.
 
 With the compiler stopped, the updated installed binary ran on a private 1280 × 820 headless Wayland display using hardware Vulkan and a simulated MPRIS player. Across separate 30-second samples, the controller averaged 0.033% of one CPU core paused and 0.400% during simulated playback. The corresponding PSS readings were 63.23 and 63.43 MB. The compositor logged a DRM file descriptor warning during the run, but the captured frame showed playback progress advancing. This sample excludes the external player, audio decoding and library synchronization.
 
@@ -79,7 +91,11 @@ Add `--vulkan-icd /absolute/path/to/driver.json` to apply the single-driver prof
 
 ## Live acceptance checks
 
-These checks require a personal app and an explicit browser approval. Follow the [account setup instructions](../README.md#connect-your-library). Start with a known, paused session and a disposable private playlist.
+Use an already approved Spotify account or follow the [account setup instructions](../README.md#connect-your-library). Run the installed binary after fully closing older copies. Check the output before playing anything. Keep tests that change library data on a separate disposable account or fixture.
+
+Start with the official player closed and no active Connect session. Confirm that `audio-status` reports that state, choose a recent song, open Spotify desktop from the playback chooser and select the computer. Check the actual track, position and audio output. Repeat with shuffle enabled and confirm that Next and Previous change the track as expected. An HTTP success status alone does not verify playback.
+
+For broader coverage, start with a known, paused session and a disposable private playlist.
 
 1. Confirm the selected player, current track and progress appear without a transfer. Reopen the controller to verify keyring restoration.
 2. Compare saved music, search and the next page of an owned playlist with Spotify. Disconnect the network and confirm cached browsing and disabled edits.

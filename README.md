@@ -7,9 +7,13 @@ A personal, keyboard-first Spotify controller for Linux, written in Rust with GP
 | What you want | How to start |
 | --- | --- |
 | Control music on this computer | Open spotify-gpui and choose **Open Spotify desktop**. Sign in through the official player if needed. The controller detects it on the session bus. |
-| Open a song, album or playlist | Press **Ctrl+K**, paste an `open.spotify.com` link or `spotify:` URI, and press **Enter**. If Spotify desktop is closed, this action asks Linux to open the Spotify link. |
+| Open a song, album or playlist | Press **Ctrl+K**, paste an `open.spotify.com` link or `spotify:` URI, and press **Enter**. When signed out, the controller can pass the link to Spotify desktop. |
 | Browse saved music, search the catalog, edit playlists or control another device | Connect a personal Spotify app in **Settings → Account**. See the [setup steps](#connect-your-library). |
 | Try the interface without an account | Run `spotify-gpui --demo` or use the launcher's **Open offline demo** action. The library is fictional. Playback is silent and edits disappear on close. |
+
+**Signed in with no active player?** Select a track. **Where to play** keeps the selection while you choose **Open Spotify desktop**. When your computer appears under Spotify Connect, click **Play here** on that row. You can also pick an available speaker or phone. Press **Esc** to cancel. Click **Choose device** in the top bar or press **Ctrl+D** to browse players without starting a track.
+
+The client ID lets the app access your account and control a Spotify player. Local sound still comes from the official player. Your Linux headphones or speakers are outputs for that player.
 
 Closing or quitting this controller leaves the external player alone. Launching it again focuses its existing window when the desktop allows it. No background updater or permanent service is installed.
 
@@ -36,7 +40,7 @@ GPU selection is automatic by default. On hybrid machines, `scripts/install.sh -
 
 1. Create a personal Web API app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard). Add `http://127.0.0.1:43821/callback` as an exact redirect URI. Save the app.
 2. Open **Settings → Account**. Paste the app's public client ID, choose **Connect Spotify** and approve access in your browser. Keep the client secret and password out of the controller. An optional `SPOTIFY_CLIENT_ID` environment variable can prefill the field.
-3. Start a Spotify player on the computer, phone or speaker you want to hear. **Ctrl+D** lists available devices. Only **Transfer here** moves the session.
+3. Start a Spotify player on the computer, phone or speaker you want to hear. **Ctrl+D** lists available devices. **Transfer here** moves the existing session. With a track selected, **Play here** starts that selection on the chosen player.
 
 The app uses [browser authorization with PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow). The short-lived receiver listens only on IPv4 loopback. The browser step times out after three minutes. The requested permissions cover your profile, saved music, followed artists, recents, playlists, cover uploads and playback controls. Spotify app access, device restrictions and Premium eligibility apply. The controller stores a refresh credential in the desktop keyring. If it cannot save the credential, the current session can still work.
 
@@ -51,6 +55,8 @@ Press **Ctrl+D** to see the Linux default output and the active Spotify Connect 
 - Local output inspection needs `pactl` with JSON support, `timeout` and a local PulseAudio or PipeWire Pulse server. When the stream is ambiguous or the tools are missing, use Linux sound settings.
 
 `spotify-gpui audio-status` prints the default output, detected Spotify desktop route and available Connect controls. It can use your saved keyring session to check playback. It never starts, skips or transfers music. Device names can be personal, so review the output before sharing it.
+
+In signed-in playback, opening a track in a playlist or album uses that collection. For a single selection from Recently Played, Liked Songs or search, the app starts at the chosen track in its source album when available. This gives **Next** a playback context while preserving Spotify's shuffle setting. Tracks without an album may have no following song. An explicit custom queue or filtered list plays only its requested entries.
 
 **Previous** requests a previous track when the player allows it. When a skip back is unavailable but the current track is seekable, the in-app control changes to **Restart track**. If the item, device or permissions changed since the last update, check the current player and try again.
 
