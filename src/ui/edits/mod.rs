@@ -58,7 +58,7 @@ impl Music {
             self.apply_edit(edit, crate::api::Effect::Applied, cx);
             return;
         }
-        let ordered = !matches!(edit, Edit::Enqueue(_));
+        let ordered = !matches!(edit, Edit::Enqueue { .. });
         if ordered && self.connection.writing {
             self.notice("Wait for the previous Spotify change to finish", cx);
             return;
@@ -141,7 +141,7 @@ impl Music {
                 self.notice("Transfer requested. Waiting for Spotify.", cx);
                 self.panel = None;
             }
-            Edit::Enqueue(_) => {
+            Edit::Enqueue { .. } => {
                 self.connection.send(Job::Queue);
                 self.notice("Added to Spotify queue", cx)
             }
@@ -224,7 +224,9 @@ impl Music {
                 self.replace_list(page, list);
                 self.notice(format!("Added {count} to {}", playlist.title), cx);
             }
-            Edit::Remove { playlist, tracks } => {
+            Edit::Remove {
+                playlist, tracks, ..
+            } => {
                 let page = Page::Open(playlist.uri.clone());
                 let mut list = self.catalog.list(&page).to_vec();
                 if tracks.len() == 1

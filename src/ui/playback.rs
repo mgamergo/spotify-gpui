@@ -2,6 +2,14 @@ use super::*;
 
 impl Music {
     pub(super) fn control(&mut self, mut action: Control, cx: &mut Context<Self>) {
+        if self.player.backend == Backend::Connect && self.player.device_id.is_none() {
+            self.connection.send(Job::Poll);
+            self.notice(
+                "Refreshing playback. Choose a Spotify device and try again.",
+                cx,
+            );
+            return;
+        }
         if self.player.backend != Backend::Offline && !self.player.permits(&action) {
             self.notice("This Spotify device does not allow that control", cx);
             return;

@@ -122,6 +122,7 @@ impl Music {
             let edit = Edit::Remove {
                 playlist,
                 tracks: tracks.clone(),
+                original: self.catalog.snapshot(&self.page),
             };
             if matching > tracks.len() {
                 self.dialog = Some(Dialog::Confirm(
@@ -216,13 +217,9 @@ impl Music {
             );
             return;
         }
-        if random {
-            let mut seen = HashSet::new();
-            items.retain(|i| seen.insert(i.uri.clone()));
-            if shuffle(&mut items).is_err() {
-                self.notice("Unable to shuffle", cx);
-                return;
-            }
+        if random && shuffle(&mut items).is_err() {
+            self.notice("Unable to shuffle", cx);
+            return;
         }
         self.control(Control::Sequence(items), cx);
     }
@@ -239,5 +236,15 @@ mod tests {
         assert_eq!(mix.len(), original.len());
         assert!(original.iter().all(|song| mix.contains(song)));
         shuffle(&mut []).unwrap();
+        let mut repeated = vec![
+            original[0].clone(),
+            original[1].clone(),
+            original[0].clone(),
+        ];
+        shuffle(&mut repeated).unwrap();
+        assert_eq!(
+            repeated.iter().filter(|item| **item == original[0]).count(),
+            2
+        );
     }
 }

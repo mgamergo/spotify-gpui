@@ -95,6 +95,7 @@ impl Spotify {
         Ok(Playback {
             backend: Backend::Desktop,
             device: "Spotify desktop".into(),
+            device_id: None,
             playing: status == "Playing",
             item: metadata(&meta),
             progress: position.max(0) as u64 / 1000,

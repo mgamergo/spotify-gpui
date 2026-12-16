@@ -28,6 +28,17 @@ pub(super) struct Connection {
 }
 
 impl Connection {
+    fn queue_needs_refresh(&mut self, previous: &Playback, current: &Playback, open: bool) -> bool {
+        let device_changed =
+            previous.backend != current.backend || previous.device_id != current.device_id;
+        if device_changed
+            || previous.item.as_ref().map(|i| &i.uri) != current.item.as_ref().map(|i| &i.uri)
+        {
+            self.remote_queue.clear();
+        }
+        current.backend == Backend::Connect && (device_changed || open)
+    }
+
     pub fn send(&self, job: Job) {
         if let Some(runtime) = &self.runtime {
             runtime.send(job);
@@ -208,7 +219,6 @@ impl Music {
         ] {
             self.request(page, false, true);
         }
-        self.connection.send(Job::Queue);
     }
     pub(super) fn request(&mut self, page: Page, more: bool, force: bool) {
         if self.connection.profile.is_none()
@@ -493,7 +503,7 @@ impl Music {
                 self.replace_playback(state, cx)
             }
             Event::Edited(edit, result) => {
-                if !matches!(edit, Edit::Enqueue(_)) {
+                if !matches!(edit, Edit::Enqueue { .. }) {
                     self.connection.writing = false;
                 }
                 match result {
@@ -505,6 +515,7 @@ impl Music {
                 Ok(devices) => self.connection.devices = devices,
                 Err(e) => self.notice(e.to_string(), cx),
             },
+            Event::Queue(_) if self.player.backend != Backend::Connect => return,
             Event::Queue(result) => match result {
                 Ok(items) => self.connection.remote_queue = items,
                 Err(e) => {
@@ -524,7 +535,11 @@ impl Music {
     pub(super) fn replace_playback(&mut self, state: Playback, cx: &mut Context<Self>) {
         let changed =
             state.item.as_ref().map(|i| &i.uri) != self.player.item.as_ref().map(|i| &i.uri);
-        if changed && state.backend == Backend::Connect && self.panel == Some(Panel::Queue) {
+        if self.connection.queue_needs_refresh(
+            &self.player,
+            &state,
+            self.panel == Some(Panel::Queue),
+        ) {
             self.connection.send(Job::Queue);
         }
         if let Some(shell) = &self.shell {
@@ -614,5 +629,34 @@ impl Music {
             Action::Pause if !self.player.playing => {}
             _ => self.control(Control::Toggle, cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Backend, Connection, Playback};
+
+    #[test]
+    fn open_queue_refreshes_each_poll_and_new_devices_invalidate_old_queue() {
+        let mut connection = Connection {
+            remote_queue: crate::catalog::synthetic(3),
+            ..Default::default()
+        };
+        let mut state = Playback {
+            backend: Backend::Connect,
+            device_id: Some("old".into()),
+            item: crate::catalog::synthetic(1).pop(),
+            ..Default::default()
+        };
+        assert!(!connection.queue_needs_refresh(&state, &state, false));
+        assert!(connection.queue_needs_refresh(&state, &state, true));
+        assert_eq!(connection.remote_queue.len(), 3);
+        let prior = state.clone();
+        state.device_id = Some("new".into());
+        assert!(connection.queue_needs_refresh(&prior, &state, false));
+        assert!(connection.remote_queue.is_empty());
+        connection.remote_queue = crate::catalog::synthetic(2);
+        assert!(!connection.queue_needs_refresh(&state, &Playback::default(), true));
+        assert!(connection.remote_queue.is_empty());
     }
 }

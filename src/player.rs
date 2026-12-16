@@ -21,6 +21,7 @@ pub struct Playback {
     pub shuffle: bool,
     pub repeat: String,
     pub device: String,
+    pub device_id: Option<String>,
     pub restricted: bool,
     pub disallowed: Vec<String>,
 }
@@ -36,6 +37,7 @@ impl Default for Playback {
             shuffle: false,
             repeat: "off".into(),
             device: String::new(),
+            device_id: None,
             restricted: false,
             disallowed: vec![],
         }

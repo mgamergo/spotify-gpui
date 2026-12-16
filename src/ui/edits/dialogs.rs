@@ -196,14 +196,25 @@ impl Music {
                     cx,
                     move |this, _, cx| this.enqueue_local(songs.clone(), false, cx),
                 ));
-                if self.player.backend == Backend::Connect && !self.player.restricted {
+                if self.player.backend == Backend::Connect
+                    && !self.player.restricted
+                    && let Some(device_id) = self.player.device_id.clone()
+                {
                     let song = item.clone();
                     body = body.child(self.menu_action(
                         "Add track to Spotify queue",
                         "devices",
                         p,
                         cx,
-                        move |this, _, cx| this.edit(Edit::Enqueue(song.clone()), cx),
+                        move |this, _, cx| {
+                            this.edit(
+                                Edit::Enqueue {
+                                    track: song.clone(),
+                                    device_id: device_id.clone(),
+                                },
+                                cx,
+                            )
+                        },
                     ));
                 }
                 if self.can_edit() {

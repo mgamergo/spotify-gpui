@@ -93,9 +93,14 @@ pub fn playback(value: &Value) -> Option<Playback> {
     if !device.is_object() {
         return None;
     }
+    let device_id = device["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     Some(Playback {
         backend: Backend::Connect,
-        restricted: device["is_restricted"] == true,
+        restricted: device["is_restricted"] == true || device_id.is_none(),
+        device_id,
         disallowed: value["actions"]["disallows"]
             .as_object()
             .into_iter()
@@ -125,7 +130,7 @@ pub fn devices(value: &Value) -> Vec<Device> {
             id: text(v, "id"),
             name: text(v, "name"),
             active: v["is_active"] == true,
-            restricted: v["is_restricted"] == true || v["id"].as_str().is_none(),
+            restricted: v["is_restricted"] == true || v["id"].as_str().is_none_or(str::is_empty),
         })
         .collect()
 }
@@ -156,7 +161,10 @@ mod tests {
         use crate::player::Control;
         let state = playback(&json!({"device":{"is_restricted":true}})).unwrap();
         assert!(!state.permits(&Control::Toggle));
-        let state=playback(&json!({"device":{"supports_volume":false,"volume_percent":30},"actions":{"disallows":{"seeking":true,"skipping_next":false}}})).unwrap();
+        let no_id = playback(&json!({"device":{"name":"Phone","id":null}})).unwrap();
+        assert!(!no_id.permits(&Control::Toggle));
+        assert!(no_id.device_id.is_none());
+        let state=playback(&json!({"device":{"id":"speaker","supports_volume":false,"volume_percent":30},"actions":{"disallows":{"seeking":true,"skipping_next":false}}})).unwrap();
         assert!(!state.permits(&Control::Seek(2000)));
         assert!(!state.permits(&Control::Volume(50)));
         assert!(state.permits(&Control::Next));

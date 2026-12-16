@@ -171,6 +171,7 @@ fn isolated_desktop() {
     };
     let source = Playback {
         backend: Backend::Connect,
+        device_id: Some("speaker".into()),
         disallowed: vec!["skipping_prev".into()],
         item: Some(
             Item {
