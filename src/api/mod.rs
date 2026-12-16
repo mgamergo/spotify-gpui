@@ -21,7 +21,7 @@ pub enum Edit {
         description: String,
         tracks: Vec<Media>,
     },
-    EditDetails {
+    Details {
         playlist: Media,
         title: String,
         description: String,
@@ -394,7 +394,7 @@ impl SpotifyApi {
                     self.send(Method::POST,&format!("playlists/{target}/items"),Some(json!({"uris":chunk}))).context("Playlist created but some tracks could not be added. Refresh before retrying.")?;
                 }
             }
-            Edit::EditDetails {
+            Edit::Details {
                 playlist,
                 title,
                 description,

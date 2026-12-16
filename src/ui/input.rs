@@ -308,9 +308,6 @@ impl TextInput {
         self.scroll = px(0.);
         cx.notify()
     }
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.focus_handle.focus(window, cx);
-    }
     pub fn focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }

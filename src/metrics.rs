@@ -124,3 +124,42 @@ impl Sample {
         Ok(())
     }
 }
+
+pub fn gpu_memory() -> String {
+    // Each DRM client may expose several descriptors. Count each client once.
+    let mut clients = std::collections::HashSet::new();
+    let mut kib = 0u64;
+    let Ok(fds) = std::fs::read_dir("/proc/self/fdinfo") else {
+        return "Unavailable".into();
+    };
+    for fd in fds.flatten() {
+        let Ok(info) = std::fs::read_to_string(fd.path()) else {
+            continue;
+        };
+        let value = |field: &str| {
+            info.lines()
+                .find_map(|l| l.strip_prefix(field))
+                .map(str::trim)
+        };
+        let Some(id) = value("drm-client-id:") else {
+            continue;
+        };
+        let bus = value("drm-pdev:").unwrap_or_default();
+        if !clients.insert((id.to_owned(), bus.to_owned())) {
+            continue;
+        }
+        for field in ["drm-memory-vram:", "drm-memory-gtt:", "drm-memory-system:"] {
+            if let Some(n) = value(field)
+                .and_then(|s| s.strip_suffix(" KiB"))
+                .and_then(|s| s.trim().parse::<u64>().ok())
+            {
+                kib = kib.saturating_add(n);
+            }
+        }
+    }
+    if kib == 0 {
+        "Unavailable".into()
+    } else {
+        format!("{:.1} MB · DRM", kib as f64 * 1024. / 1e6)
+    }
+}

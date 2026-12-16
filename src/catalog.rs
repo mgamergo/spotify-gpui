@@ -177,6 +177,14 @@ impl Catalog {
             list.retain(|i| i.uri != item.uri);
         }
     }
+    pub fn forget(&mut self, uri: &str) {
+        self.by_uri.remove(uri);
+        self.lists.remove(&Page::Open(uri.to_owned()));
+        self.index = Index::default();
+        for item in self.by_uri.values() {
+            self.index.add(item.clone());
+        }
+    }
     pub fn remember(&mut self, item: Media) {
         if self.by_uri.get(&item.uri) == Some(&item) {
             return;

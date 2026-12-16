@@ -1,5 +1,5 @@
+use super::settings::paragraph;
 use super::*;
-use crate::catalog::time;
 
 impl Music {
     pub(super) fn header(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -61,15 +61,38 @@ impl Music {
                     .h(px(38.))
                     .cursor_pointer()
                     .child(icon("search", 17., p.sub))
-                    .child(label("Search music", 14., p.sub).flex_1())
-                    .child(
-                        label("Ctrl  K", 11., p.faint)
-                            .border_1()
-                            .border_color(p.rule)
-                            .rounded(px(5.))
-                            .px_1(),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.go(Page::Search, cx))),
+                    .when(self.page == Page::Search, |v| v.child(self.input.clone()))
+                    .when(self.page != Page::Search, |v| {
+                        v.child(label("Search music", 14., p.sub).flex_1()).when(
+                            self.width > 640.,
+                            |v| {
+                                v.child(
+                                    label(
+                                        keyboard::pretty(
+                                            Command::Search
+                                                .keys(&self.prefs)
+                                                .split_whitespace()
+                                                .next()
+                                                .unwrap_or_default(),
+                                        ),
+                                        11.,
+                                        p.faint,
+                                    )
+                                    .border_1()
+                                    .border_color(p.rule)
+                                    .rounded(px(5.))
+                                    .px_1(),
+                                )
+                            },
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.page == Page::Search {
+                            this.input.focus_handle(cx).focus(window, cx);
+                        } else {
+                            this.search(false, window, cx);
+                        }
+                    })),
             )
             .child(div().flex_grow(1.))
             .when(self.width > 600., |v| {
@@ -89,6 +112,7 @@ impl Music {
                                 Backend::Demo => "Demo mode",
                                 Backend::Connect => "Connected",
                                 Backend::Desktop => "Spotify desktop",
+                                Backend::Offline if self.connection.online => "Choose device",
                                 Backend::Offline => "Not connected",
                             },
                             12.,
@@ -166,7 +190,8 @@ impl Music {
                 .child(
                     icon_button("collapse", "sidebar", p.faint).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.sidebar = !this.sidebar;
+                            this.prefs.sidebar = !this.prefs.sidebar;
+                            this.save();
                             cx.notify()
                         },
                     )),
@@ -186,34 +211,54 @@ impl Music {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .children(self.catalog.list(&Page::Playlists).iter().enumerate().map(
-                    |(i, item)| {
-                        let page = Page::Open(item.uri.clone());
-                        row()
-                            .id(("side", i))
-                            .h(px(52.))
-                            .flex_shrink_0()
-                            .px(px(if wide { 10. } else { 4. }))
-                            .gap_3()
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .when(self.page == page, |v| v.bg(p.raised))
-                            .hover(move |v| v.bg(p.raised))
-                            .child(self.art.view(&item.image, 35., p))
-                            .when(wide, |v| {
-                                v.child(
-                                    col()
-                                        .flex_1()
-                                        .child(
-                                            label(item.title.clone(), 13., p.ink)
-                                                .font_weight(FontWeight::MEDIUM),
-                                        )
-                                        .child(label(item.subtitle(), 12., p.faint)),
+                .children(
+                    self.catalog
+                        .list(&Page::Playlists)
+                        .iter()
+                        .take(30)
+                        .enumerate()
+                        .map(|(i, item)| {
+                            let page = Page::Open(item.uri.clone());
+                            let list = item.clone();
+                            let menu = item.clone();
+                            row()
+                                .id(("side", i))
+                                .h(px(52.))
+                                .flex_shrink_0()
+                                .px(px(if wide { 10. } else { 4. }))
+                                .gap_3()
+                                .rounded(px(7.))
+                                .cursor_pointer()
+                                .when(self.page == page, |v| v.bg(p.raised))
+                                .hover(move |v| v.bg(p.raised))
+                                .child(self.art.view(&item.image, 35., p))
+                                .when(wide, |v| {
+                                    v.child(
+                                        col()
+                                            .flex_1()
+                                            .child(
+                                                label(item.title.clone(), 13., p.ink)
+                                                    .font_weight(FontWeight::MEDIUM),
+                                            )
+                                            .child(label(item.subtitle(), 12., p.faint)),
+                                    )
+                                })
+                                .on_drop(cx.listener(
+                                    move |this, drag: &collection::RowDrag, _, cx| {
+                                        this.add_to(list.clone(), this.drag_tracks(drag), cx)
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.item_menu(menu.clone(), cx)
+                                    }),
                                 )
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx)))
-                    },
-                )),
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.go(page.clone(), cx)),
+                                )
+                        }),
+                ),
         )
     }
 
@@ -252,7 +297,7 @@ impl Music {
     pub(super) fn home(&self, width: f32, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let gap = 17.;
         let cols = (((width - 40.) / 154.) as usize).clamp(2, 8);
-        let side = ((width - 83. - gap * (cols - 1) as f32) / cols as f32).clamp(88., 228.);
+        let side = ((width - 53. - gap * (cols - 1) as f32) / cols as f32).clamp(74., 228.);
         let resume = self
             .player
             .item
@@ -260,114 +305,141 @@ impl Music {
             .or_else(|| self.catalog.list(&Page::Recent).first().cloned());
         let mut body = col()
             .id("home-main")
+            .track_scroll(&self.home_scroll)
             .size_full()
             .overflow_y_scroll()
             .px(px(26.))
             .pt(px(20.))
             .pb(px(28.));
-        let info = resume.as_ref().map_or_else(
-            || "Connect your Spotify library".to_string(),
-            |item| item.title.clone(),
-        );
-        let description = resume.as_ref().map_or_else(
-            || "Sign in to browse music or use the Spotify desktop player.".to_string(),
-            |item| {
-                if item.album.is_empty() {
-                    item.artist.clone()
-                } else {
-                    format!("{}  ·  {}", item.artist, item.album)
-                }
-            },
-        );
-        let playing = self.player.playing;
-        let active = resume.is_some();
-        body = body.child(
-            row()
-                .w_full()
-                .gap(px(24.))
-                .flex_shrink_0()
-                .p(px(22.))
-                .rounded(px(14.))
-                .bg(linear_gradient(
-                    104.,
-                    linear_color_stop(p.wash, 0.),
-                    linear_color_stop(p.raised, 1.),
-                ))
-                .when(width > 570., |v| {
-                    v.child(if let Some(item) = &resume {
-                        self.art.view(&item.image, 139., p)
+        if resume.is_none() && self.mode == Mode::Normal {
+            body = body.child(self.start_view(width, p, cx));
+        } else {
+            let info = resume.as_ref().map_or_else(
+                || "Connect your Spotify library".to_string(),
+                |item| item.title.clone(),
+            );
+            let description = resume.as_ref().map_or_else(
+                || "Sign in to browse music or use the Spotify desktop player.".to_string(),
+                |item| {
+                    if item.album.is_empty() {
+                        item.artist.clone()
                     } else {
-                        center()
-                            .size(px(139.))
-                            .rounded(px(14.))
-                            .bg(p.accent.opacity(0.13))
-                            .child(icon("wave", 75., p.accent))
+                        format!("{}  ·  {}", item.artist, item.album)
+                    }
+                },
+            );
+            let playing = self.player.playing;
+            let active = resume.is_some();
+            body = body.child(
+                row()
+                    .w_full()
+                    .gap(px(24.))
+                    .flex_shrink_0()
+                    .p(px(22.))
+                    .rounded(px(14.))
+                    .bg(linear_gradient(
+                        104.,
+                        linear_color_stop(p.wash, 0.),
+                        linear_color_stop(p.raised, 1.),
+                    ))
+                    .when(width > 570., |v| {
+                        v.child(if let Some(item) = &resume {
+                            self.art.view(&item.image, 139., p)
+                        } else {
+                            center()
+                                .size(px(139.))
+                                .rounded(px(14.))
+                                .bg(p.accent.opacity(0.13))
+                                .child(icon("wave", 75., p.accent))
+                        })
                     })
-                })
-                .child(
-                    col()
-                        .flex_1()
-                        .gap(px(3.))
-                        .child(row().gap_2().child(icon("wave", 14., p.accent)).child(bold(
-                            if active {
-                                "Continue listening"
-                            } else {
-                                "Welcome"
-                            },
-                            13.,
-                            p.accent,
-                        )))
-                        .child(bold(info, if width > 710. { 32. } else { 23. }, p.ink))
-                        .child(label(description, 14., p.sub))
-                        .child(
-                            row()
-                                .mt(px(10.))
-                                .gap_3()
-                                .child(
-                                    center()
-                                        .id("resume")
-                                        .gap_2()
-                                        .h(px(35.))
-                                        .px_4()
-                                        .rounded_full()
-                                        .bg(p.accent)
-                                        .cursor_pointer()
-                                        .when(active, |v| {
-                                            v.child(icon(
-                                                if playing { "pause" } else { "play" },
-                                                14.,
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap(px(3.))
+                            .child(row().gap_2().child(icon("wave", 14., p.accent)).child(bold(
+                                if active {
+                                    "Continue listening"
+                                } else {
+                                    "Welcome"
+                                },
+                                13.,
+                                p.accent,
+                            )))
+                            .child(bold(info, if width > 710. { 32. } else { 23. }, p.ink))
+                            .child(label(description, 14., p.sub))
+                            .child(
+                                row()
+                                    .mt(px(10.))
+                                    .gap_3()
+                                    .child(
+                                        center()
+                                            .id("resume")
+                                            .gap_2()
+                                            .h(px(35.))
+                                            .px_4()
+                                            .rounded_full()
+                                            .bg(p.accent)
+                                            .cursor_pointer()
+                                            .when(active, |v| {
+                                                v.child(icon(
+                                                    if playing { "pause" } else { "play" },
+                                                    14.,
+                                                    p.contrast,
+                                                ))
+                                            })
+                                            .child(bold(
+                                                if active {
+                                                    if playing { "Pause" } else { "Play" }
+                                                } else {
+                                                    "Connect Spotify"
+                                                },
+                                                13.,
                                                 p.contrast,
                                             ))
-                                        })
-                                        .child(bold(
-                                            if active {
-                                                if playing { "Pause" } else { "Play" }
-                                            } else {
-                                                "Connect Spotify"
-                                            },
-                                            13.,
-                                            p.contrast,
-                                        ))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(item) = &resume {
-                                                if this.player.same(item) {
-                                                    this.control(Control::Toggle, cx)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(item) = &resume {
+                                                    if this.player.same(item) {
+                                                        this.control(Control::Toggle, cx)
+                                                    } else {
+                                                        this.open(item.clone(), cx)
+                                                    }
                                                 } else {
-                                                    this.open(item.clone(), cx)
+                                                    this.go(Page::Settings, cx)
                                                 }
-                                            } else {
-                                                this.go(Page::Settings, cx)
-                                            }
-                                        })),
-                                )
-                                .when(active, |v| {
-                                    v.child(icon_button("resume-queue", "queue", p.ink).on_click(
-                                        cx.listener(|this, _, _, cx| this.toggle(Panel::Queue, cx)),
-                                    ))
-                                }),
-                        ),
-                ),
-        );
+                                            })),
+                                    )
+                                    .when(active, |v| {
+                                        v.child(
+                                            icon_button("resume-queue", "queue", p.ink).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.toggle(Panel::Queue, cx)
+                                                }),
+                                            ),
+                                        )
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        if self.can_edit() || !self.catalog.list(&Page::Liked).is_empty() {
+            body = body.child(self.pinned(width, p, cx));
+        } else if self.player.item.is_some() {
+            body = body.child(
+                self.start_action(
+                    "library",
+                    "Connect your library",
+                    "Sign in to browse saved music and control other devices.",
+                    p,
+                    cx,
+                    |this, _, cx| {
+                        this.settings_tab = 0;
+                        this.go(Page::Settings, cx)
+                    },
+                )
+                .mt_3(),
+            );
+        }
         let albums = self.catalog.list(&Page::Albums);
         if !albums.is_empty() {
             body = body
@@ -398,346 +470,223 @@ impl Music {
                         .map(|(ix, item)| self.track_row(ix, item.clone(), false, p, cx)),
                 );
         }
+        let liked = self.catalog.list(&Page::Liked);
+        if !liked.is_empty() {
+            body = body
+                .child(self.shelf_header(Page::Liked, p, cx).mt_4())
+                .child(
+                    col().id("recent-additions").flex_shrink_0().children(
+                        liked
+                            .iter()
+                            .take(5)
+                            .enumerate()
+                            .map(|(ix, item)| self.track_row(ix, item.clone(), false, p, cx)),
+                    ),
+                );
+        }
         body
     }
+}
 
-    fn track_row(
+impl Music {
+    fn start_view(&self, width: f32, p: Palette, cx: &mut Context<Self>) -> Div {
+        let desktop = self.player.backend == Backend::Desktop;
+        let title = if desktop {
+            "Spotify is ready"
+        } else if self.connection.online {
+            "Choose a player"
+        } else {
+            "Listen with Spotify"
+        };
+        let message = if desktop {
+            "Open a track from a Spotify link, or press play to resume on this computer."
+        } else if self.connection.online {
+            "Choose an available device to play your music."
+        } else {
+            "Open Spotify on this computer for instant media controls, or connect your account to browse your saved music."
+        };
+        let button_text = if desktop {
+            "Resume playback"
+        } else if self.connection.online {
+            "Choose device"
+        } else {
+            "Open Spotify desktop"
+        };
+        let mut body = col().gap_4().w_full().flex_shrink_0().child(
+            row()
+                .w_full()
+                .rounded(px(15.))
+                .p(px(if width > 540. { 30. } else { 16. }))
+                .gap_5()
+                .flex_shrink_0()
+                .bg(linear_gradient(
+                    110.,
+                    linear_color_stop(p.wash, 0.),
+                    linear_color_stop(p.raised, 1.),
+                ))
+                .child(
+                    col()
+                        .flex_1()
+                        .gap_3()
+                        .child(
+                            row()
+                                .gap_2()
+                                .child(icon("wave", 17., p.accent))
+                                .child(bold("Playback", 13., p.accent)),
+                        )
+                        .child(bold(title, if width > 550. { 30. } else { 21. }, p.ink))
+                        .child(paragraph(message, p).max_w(px(470.)))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .gap_2()
+                                .mt_2()
+                                .child(button("launch-spotify", button_text, p, true).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if desktop {
+                                            this.control(Control::Toggle, cx);
+                                        } else if this.connection.online {
+                                            this.toggle(Panel::Devices, cx);
+                                        } else {
+                                            this.launch_desktop(cx);
+                                        }
+                                    }),
+                                ))
+                                .when(!self.connection.online, |v| {
+                                    v.child(
+                                        button("start-setup", "Connect account", p, false)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.settings_tab = 0;
+                                                this.go(Page::Settings, cx)
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+                .when(width > 690., |v| v.child(record_graphic(p))),
+        );
+        if self.connection.profile.is_none() {
+            body=body.child(bold("Get started",20.,p.ink).mt_3())
+                .child(self.start_action("search","Open a Spotify link","Paste a track, album or playlist link in Search.",p,cx,|this,window,cx|this.search(false,window,cx)))
+                .child(self.start_action("settings","Choose your shortcuts","Assign your own keys for playback, navigation and queue actions.",p,cx,|this,_,cx|{
+                    this.settings_tab=2;this.go(Page::Settings,cx)
+                }))
+                .child(self.start_action("album","Explore the demo library","Try playlists, search and queue editing in a separate window with fictional music.",p,cx,|this,_,cx|{
+                    if let Ok(app)=std::env::current_exe() && let Ok(mut demo)=std::process::Command::new(app).arg("--demo").spawn(){
+                        std::thread::spawn(move||{let _=demo.wait();});
+                    }else{this.notice("Could not open demo window",cx);}
+                }));
+        }
+        body
+    }
+    fn start_action(
         &self,
-        index: usize,
-        item: Media,
-        selectable: bool,
+        glyph: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
         p: Palette,
         cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let active = self.player.same(&item);
-        let liked = self.catalog.liked(&item.uri);
-        let like = item.clone();
         row()
-            .id(("track", index))
-            .w_full()
-            .h(px(55.))
-            .px(px(10.))
-            .gap(px(13.))
-            .flex_shrink_0()
-            .rounded(px(7.))
-            .cursor_pointer()
-            .when(selectable && self.selected == index, |v| v.bg(p.raised))
-            .hover(move |v| v.bg(p.sub.opacity(0.1)))
-            .child(if active {
-                center().w(px(20.)).child(icon("wave", 15., p.accent))
-            } else {
-                label((index + 1).to_string(), 12., p.faint)
-                    .text_center()
-                    .w(px(20.))
-            })
-            .child(self.art.view(&item.image, 39., p))
-            .child(
-                col()
-                    .flex_1()
-                    .child(
-                        label(
-                            item.title.clone(),
-                            14.,
-                            if active { p.accent } else { p.ink },
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(label(item.subtitle(), 12., p.sub)),
-            )
-            .when(self.width > 780., |v| {
-                v.child(label(item.album.clone(), 13., p.sub).flex_1().min_w_0())
-            })
-            .when(item.kind == Kind::Track, |v| {
-                v.child(
-                    icon_button(
-                        ("like", index),
-                        if liked { "liked" } else { "heart" },
-                        if liked { p.accent } else { p.faint },
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.catalog.set_liked(like.clone(), !liked);
-                        cx.notify()
-                    })),
-                )
-            })
-            .child(
-                label(
-                    if item.kind == Kind::Track {
-                        time(item.duration)
-                    } else {
-                        item.kind.name().to_owned()
-                    },
-                    12.,
-                    p.faint,
-                )
-                .w(px(54.))
-                .text_right(),
-            )
-            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                if selectable {
-                    this.selected = index;
-                }
-                if !selectable || item.kind != Kind::Track || e.click_count() > 1 {
-                    this.open(item.clone(), cx)
-                }
-                cx.notify()
-            }))
-    }
-
-    pub(super) fn collection(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let title = match &self.page {
-            Page::Open(uri) => self
-                .catalog
-                .get(uri)
-                .map_or("Collection".into(), |i| i.title.clone()),
-            other => other.label().into(),
-        };
-        col()
-            .p(px(22.))
-            .size_full()
-            .child(
-                row()
-                    .gap_3()
-                    .mb_3()
-                    .child(bold(title, 28., p.ink))
-                    .child(label(format!("{} items", self.rows.len()), 13., p.faint)),
-            )
-            .child(
-                uniform_list(
-                    "tracks",
-                    self.rows.len(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .filter_map(|i| {
-                                this.rows
-                                    .get(i)
-                                    .cloned()
-                                    .map(|item| this.track_row(i, item, true, p, cx))
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.list)
-                .flex_1()
-                .min_h_0(),
-            )
-    }
-
-    pub(super) fn panel_view(&self, panel: Panel, p: Palette, cx: &mut Context<Self>) -> Div {
-        let header = match panel {
-            Panel::Queue => "Queue",
-            Panel::NowPlaying => "Now playing",
-            Panel::Lyrics => "Lyrics",
-        };
-        col()
-            .bg(p.panel)
-            .w(px(278.))
-            .flex_shrink_0()
-            .rounded(px(11.))
-            .p(px(14.))
-            .gap_3()
-            .overflow_hidden()
-            .child(
-                row()
-                    .justify_between()
-                    .child(bold(header, 17., p.ink))
-                    .child(
-                        icon_button("close-panel", "close", p.sub)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx))),
-                    ),
-            )
-            .when_some(self.player.item.as_ref(), |v, item| {
-                v.child(self.art.view(&item.image, 250., p)).child(bold(
-                    item.title.clone(),
-                    18.,
-                    p.ink,
-                ))
-            })
-            .when(panel == Panel::Queue, |v| {
-                v.child(
-                    col()
-                        .id("queue-scroll")
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .children(self.queue.iter().map(|item| {
-                            row()
-                                .gap_3()
-                                .h(px(51.))
-                                .flex_shrink_0()
-                                .child(self.art.view(&item.image, 36., p))
-                                .child(label(item.title.clone(), 13., p.sub))
-                        })),
-                )
-            })
-    }
-
-    pub(super) fn footer(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let item = self.player.item.as_ref();
-        let wide = self.width > 760.;
-        let duration = self.player.duration();
-        let position = self.player.position();
-        let fraction = position as f32 / duration.max(1) as f32;
-        row()
-            .h(px(88.))
-            .w_full()
-            .px(px(20.))
+            .id(title)
             .gap_4()
+            .w_full()
             .flex_shrink_0()
-            .justify_between()
+            .py_3()
+            .px_3()
+            .hover(move |s| s.bg(p.raised))
+            .cursor_pointer()
+            .rounded(px(9.))
             .child(
-                row()
-                    .id("now")
-                    .gap_3()
-                    .w(relative(0.28))
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .child(self.art.view(item.map_or("", |i| i.image.as_str()), 53., p))
-                    .when(wide, |v| {
-                        v.child(
-                            col()
-                                .flex_1()
-                                .gap(px(2.))
-                                .child(bold(
-                                    item.map_or("Nothing playing", |i| i.title.as_str())
-                                        .to_owned(),
-                                    14.,
-                                    p.ink,
-                                ))
-                                .child(label(
-                                    item.map_or("Choose a track", |i| i.artist.as_str())
-                                        .to_owned(),
-                                    12.,
-                                    p.sub,
-                                )),
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle(Panel::NowPlaying, cx))),
+                center()
+                    .size(px(46.))
+                    .bg(p.accent.opacity(0.1))
+                    .rounded(px(11.))
+                    .flex_shrink_0()
+                    .child(icon(glyph, 22., p.accent)),
             )
             .child(
                 col()
                     .flex_1()
-                    .items_center()
-                    .max_w(px(580.))
-                    .gap(px(5.))
-                    .child(
-                        row()
-                            .gap_3()
-                            .child(
-                                icon_button(
-                                    "shuffle",
-                                    "shuffle",
-                                    if self.player.shuffle {
-                                        p.accent
-                                    } else {
-                                        p.faint
-                                    },
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.control(Control::Shuffle, cx)
-                                    }),
-                                ),
-                            )
-                            .child(icon_button("prev", "prev", p.ink).on_click(
-                                cx.listener(|this, _, _, cx| this.control(Control::Previous, cx)),
-                            ))
-                            .child(
-                                center()
-                                    .id("play")
-                                    .size(px(38.))
-                                    .rounded_full()
-                                    .bg(p.ink)
-                                    .cursor_pointer()
-                                    .child(icon(
-                                        if self.player.playing { "pause" } else { "play" },
-                                        19.,
-                                        p.base,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.control(Control::Toggle, cx)
-                                    })),
-                            )
-                            .child(icon_button("next", "next", p.ink).on_click(
-                                cx.listener(|this, _, _, cx| this.control(Control::Next, cx)),
-                            ))
-                            .child(
-                                icon_button(
-                                    "repeat",
-                                    "repeat",
-                                    if self.player.repeat != "off" {
-                                        p.accent
-                                    } else {
-                                        p.faint
-                                    },
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.control(Control::Repeat, cx)),
-                                ),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .gap_2()
-                            .child(label(time(position), 11., p.faint))
-                            .child(
-                                div().h(px(4.)).flex_1().bg(p.raised).rounded_full().child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(fraction))
-                                        .bg(p.accent)
-                                        .rounded_full(),
-                                ),
-                            )
-                            .child(label(time(duration), 11., p.faint)),
-                    ),
-            )
-            .child(
-                row()
-                    .w(relative(0.28))
                     .gap_1()
-                    .justify_end()
-                    .when(wide, |v| {
-                        v.child(
-                            icon_button("lyrics", "mic", p.sub).on_click(
-                                cx.listener(|this, _, _, cx| this.toggle(Panel::Lyrics, cx)),
-                            ),
-                        )
-                    })
-                    .child(
-                        icon_button(
-                            "queue",
-                            "queue",
-                            if self.panel == Some(Panel::Queue) {
-                                p.accent
-                            } else {
-                                p.sub
-                            },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle(Panel::Queue, cx))),
-                    )
-                    .when(wide, |v| {
-                        v.child(icon_button("devices", "devices", p.sub))
-                            .child(icon_button("volume", "volume", p.sub))
-                            .child(
-                                div()
-                                    .h(px(4.))
-                                    .w(px(72.))
-                                    .rounded_full()
-                                    .bg(p.raised)
-                                    .child(
-                                        div()
-                                            .w(relative(
-                                                self.player.volume.unwrap_or(0) as f32 / 100.,
-                                            ))
-                                            .h_full()
-                                            .rounded_full()
-                                            .bg(p.ink),
-                                    ),
-                            )
-                    })
-                    .child(icon_button("mini", "mini", p.sub)),
+                    .child(bold(title, 15., p.ink))
+                    .child(paragraph(subtitle, p)),
             )
+            .child(icon("right", 17., p.sub))
+            .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
     }
+    fn pinned(&self, width: f32, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut pins = row().w_full().gap_2().mt_4().flex_shrink_0();
+        let count = (width / 215.) as usize;
+        let mut cards = vec![(Page::Liked, "Liked Songs".to_string(), String::new())];
+        for uri in &self.prefs.pins {
+            if let Some(item) = self.catalog.get(uri) {
+                cards.push((
+                    Page::Open(uri.clone()),
+                    item.title.clone(),
+                    item.image.clone(),
+                ));
+            }
+        }
+        for (n, (page, title, image)) in cards.into_iter().take(count.clamp(1, 5)).enumerate() {
+            pins = pins.child(
+                row()
+                    .id(("pin", n))
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .h(px(49.))
+                    .bg(p.raised)
+                    .rounded(px(7.))
+                    .pr_2()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.sub.opacity(0.24)))
+                    .child(if page == Page::Liked {
+                        center()
+                            .rounded(px(6.))
+                            .size(px(49.))
+                            .flex_shrink_0()
+                            .bg(linear_gradient(
+                                123.,
+                                linear_color_stop(rgb(0x6338ce), 0.),
+                                linear_color_stop(rgb(0xb5a0f5), 1.),
+                            ))
+                            .child(icon("liked", 22., white()))
+                    } else {
+                        self.art.view(&image, 49., p)
+                    })
+                    .child(bold(title, 13., p.ink).flex_1())
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx))),
+            );
+        }
+        pins
+    }
+}
+
+fn record_graphic(p: Palette) -> Div {
+    let mut vinyl = center()
+        .size(px(181.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(p.base)
+        .border_1()
+        .border_color(p.accent.opacity(0.25));
+    for n in 0..12 {
+        vinyl = vinyl.child(
+            div()
+                .absolute()
+                .size(px(173. - n as f32 * 8.2))
+                .rounded_full()
+                .border_1()
+                .border_color(p.ink.opacity(if n % 4 == 0 { 0.19 } else { 0.07 })),
+        );
+    }
+    vinyl.child(
+        center()
+            .size(px(67.))
+            .rounded_full()
+            .bg(p.accent)
+            .child(icon("wave", 35., p.contrast)),
+    )
 }

@@ -83,6 +83,8 @@ pub struct Session {
     pub lineup: Vec<Media>,
 }
 
+type PageCache = Vec<(Page, Vec<Media>)>;
+
 pub struct Storage(Connection);
 
 impl Storage {
@@ -99,6 +101,7 @@ impl Storage {
         s.purge(timestamp())?;
         Ok(s)
     }
+    #[cfg(test)]
     pub fn memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -153,7 +156,7 @@ impl Storage {
         self.0.execute("DELETE FROM cache WHERE key IN (SELECT key FROM cache ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET ?1)",[MAX_PAGES as i64])?;
         Ok(())
     }
-    pub fn load(&self) -> Result<(Session, Vec<(Page, Vec<Media>)>)> {
+    pub fn load(&self) -> Result<(Session, PageCache)> {
         self.purge(timestamp())?;
         let mut session = Session::default();
         let mut pages = vec![];
