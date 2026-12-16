@@ -8,7 +8,7 @@ use std::{
     env,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    process::{self, Command, Stdio},
+    process::{self, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -224,7 +224,7 @@ pub fn authorize(
     let state = nonce()?;
     let verifier = nonce()?;
     let url = authorization_url(client_id, &state, &verifier, scope)?;
-    let browser = Command::new("xdg-open")
+    let browser = crate::launch::external("xdg-open")
         .arg(url.as_str())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn failed_browser_does_not_wait_for_callback() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let child = Command::new("false").spawn().unwrap();
+        let child = process::Command::new("false").spawn().unwrap();
         let err = receive(
             listener,
             "test",

@@ -1,10 +1,6 @@
 use super::keyboard::{COMMANDS, pretty};
 use super::*;
-use std::{
-    fs,
-    process::{Command as Process, Stdio},
-    thread,
-};
+use std::{fs, process::Stdio, thread};
 
 pub(super) fn paragraph(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
@@ -48,7 +44,7 @@ impl Music {
                         ("gtk-launch", &["spotify"][..]),
                         ("xdg-open", &["spotify:"][..]),
                     ] {
-                        if Process::new(name)
+                        if crate::launch::external(name)
                             .args(args)
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())
@@ -58,7 +54,7 @@ impl Music {
                             return true;
                         }
                     }
-                    if let Ok(mut child) = Process::new("spotify")
+                    if let Ok(mut child) = crate::launch::external("spotify")
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .spawn()
@@ -148,7 +144,7 @@ impl Music {
             account=account
                 .child(paragraph("Use a personal Spotify developer app to browse your library, edit playlists and control an active Premium device. Audio stays on that device.",p))
                 .child(paragraph("1. In the developer dashboard, create a Web API app. Add this exact redirect URI and save it.",p))
-                .child(row().gap_2().flex_wrap().child(button("dashboard","Open dashboard",p,false).on_click(|_,_,cx|cx.open_url("https://developer.spotify.com/dashboard")))
+                .child(row().gap_2().flex_wrap().child(button("dashboard","Open dashboard",p,false).on_click(|_,_,_|crate::launch::open_url("https://developer.spotify.com/dashboard")))
                     .child(button("redirect","Copy redirect URI",p,false).on_click(cx.listener(|this,_,_,cx|{
                         cx.write_to_clipboard(ClipboardItem::new_string(crate::connect::REDIRECT.to_owned()));this.notice("Redirect URI copied",cx);
                     }))))

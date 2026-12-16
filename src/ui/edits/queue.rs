@@ -140,7 +140,7 @@ impl Music {
         }
     }
     pub(in crate::ui) fn complete_playlist(&self) -> bool {
-        self.mode == Mode::Demo
+        matches!(self.mode, Mode::Demo(_))
             || (self.connection.refreshed.contains_key(&self.page)
                 && !self.connection.loading.contains(&self.page)
                 && !self.connection.cursors.contains_key(&self.page)

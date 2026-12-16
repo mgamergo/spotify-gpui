@@ -33,3 +33,24 @@ fn invalid_arguments_cannot_start_playback() {
         assert!(!String::from_utf8_lossy(&result.stderr).contains("desktop session"));
     }
 }
+
+#[test]
+fn launcher_options_are_limited_to_windowed_modes() {
+    let output = offline(&["--version"]);
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains(env!("CARGO_PKG_VERSION"))
+    );
+    for args in [
+        &["--demo", "unknown"][..],
+        &["--vulkan-icd", "relative.json", "ui"],
+        &["--vulkan-icd", "/example.json", "play"],
+        &["--vulkan-icd", "/example.json", "--demo", "unknown"],
+    ] {
+        let output = offline(args);
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("desktop session"));
+    }
+}

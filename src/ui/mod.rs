@@ -39,7 +39,7 @@ use style::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Normal,
-    Demo,
+    Demo(Theme),
     Benchmark,
 }
 
@@ -299,6 +299,9 @@ impl Music {
                 )
             }
         } else {
+            if let Mode::Demo(theme) = mode {
+                this.prefs.theme = theme;
+            }
             this.catalog = demo::collection();
             this.art = Artwork::demo();
             this.queue = this.catalog.list(&Page::Recent).to_vec();

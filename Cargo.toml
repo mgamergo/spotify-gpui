@@ -28,3 +28,9 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 8
+strip = "symbols"

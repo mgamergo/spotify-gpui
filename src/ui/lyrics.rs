@@ -121,7 +121,8 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> Div {
         let active = self.player.item.as_ref();
-        let demo = self.mode == Mode::Demo && active.is_some_and(|s| s.uri == "demo:track:0-0");
+        let demo =
+            matches!(self.mode, Mode::Demo(_)) && active.is_some_and(|s| s.uri == "demo:track:0-0");
         let scale = self.prefs.lyric_size.clamp(14., 27.);
         let mut panel = col()
             .flex_1()
@@ -284,7 +285,7 @@ impl Music {
                     12.,
                     p.sub,
                 ));
-            } else if self.mode == Mode::Demo {
+            } else if matches!(self.mode, Mode::Demo(_)) {
                 lines = lines.child(paragraph(
                     "Timed demo lyrics are available for Low Water.",
                     p,
@@ -304,7 +305,7 @@ impl Music {
                     lines = lines.child(
                         row().child(
                             button("lyrics-spotify", "Open in Spotify", p, true)
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                                .on_click(move |_, _, _| crate::launch::open_url(&url)),
                         ),
                     );
                 } else {

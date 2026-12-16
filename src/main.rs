@@ -3,6 +3,7 @@ mod catalog;
 mod connect;
 mod demo;
 mod desktop;
+mod launch;
 mod metrics;
 mod player;
 mod runtime;
@@ -18,20 +19,44 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "spotify-gpui [ui | --demo | --benchmark | status | watch SECONDS | play | pause | next | previous | seek SECONDS | connect]
+const USAGE: &str = "spotify-gpui [--vulkan-icd PATH] [ui | --demo [grove|iris|ember|paper] | --benchmark]
+spotify-gpui [status | watch SECONDS | play | pause | next | previous | seek SECONDS | connect | --version]
   ui (default) opens the native client. status and watch are passive. Controls target the running Spotify desktop app.
+  --demo and --benchmark use a fictional offline library. --vulkan-icd selects one Vulkan driver for this window.
   seek uses absolute whole seconds. connect opens Spotify authorization for a read-only check.";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    let (driver, args) = match args.as_slice() {
+        [option, path, rest @ ..] if option == "--vulkan-icd" => (Some(path), rest),
+        rest => (None, rest),
+    };
     let command = args.first().map(String::as_str).unwrap_or("ui");
-    if args.len() <= 1 && matches!(command, "ui" | "--demo" | "--benchmark") {
-        let mode = match command {
-            "--demo" => ui::Mode::Demo,
-            "--benchmark" => ui::Mode::Benchmark,
-            _ => ui::Mode::Normal,
-        };
+    let mode = match command {
+        "ui" if args.len() <= 1 => Some(ui::Mode::Normal),
+        "--benchmark" if args.len() == 1 => Some(ui::Mode::Benchmark),
+        "--demo" if args.len() <= 2 => {
+            let theme = match args.get(1).map(String::as_str) {
+                None | Some("grove") => ui::Theme::Grove,
+                Some("iris") => ui::Theme::Iris,
+                Some("ember") => ui::Theme::Ember,
+                Some("paper") => ui::Theme::Paper,
+                _ => bail!("{USAGE}"),
+            };
+            Some(ui::Mode::Demo(theme))
+        }
+        _ => None,
+    };
+    if let Some(mode) = mode {
+        if let Some(path) = driver {
+            launch::with_driver(path, args)?;
+        }
         ui::run(mode);
+        return Ok(());
+    }
+    ensure!(driver.is_none(), "{USAGE}");
+    if matches!(command, "-V" | "--version") && args.len() == 1 {
+        println!("spotify-gpui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if matches!(command, "-h" | "--help") {

@@ -24,11 +24,11 @@ pub(super) fn duplicates(existing: &[Media], songs: &[Media]) -> bool {
 
 impl Music {
     pub(super) fn can_edit(&self) -> bool {
-        self.mode == Mode::Demo || self.connection.online
+        matches!(self.mode, Mode::Demo(_)) || self.connection.online
     }
     pub(super) fn mine(&self, item: &Media) -> bool {
         item.kind == Kind::Playlist
-            && (self.mode == Mode::Demo
+            && (matches!(self.mode, Mode::Demo(_))
                 || self
                     .connection
                     .profile
@@ -54,7 +54,7 @@ impl Music {
             );
             return;
         }
-        if self.mode == Mode::Demo {
+        if matches!(self.mode, Mode::Demo(_)) {
             self.apply_edit(edit, cx);
             return;
         }
@@ -141,7 +141,7 @@ impl Music {
                 description,
                 tracks,
             } => {
-                if self.mode == Mode::Demo {
+                if matches!(self.mode, Mode::Demo(_)) {
                     let uri = format!(
                         "demo:playlist:created-{}",
                         self.started.elapsed().as_nanos()
@@ -295,7 +295,7 @@ impl Music {
         }
         self.dialog = Some(Dialog::Check(playlist.clone(), tracks));
         let page = Page::Open(playlist.uri.clone());
-        if self.mode == Mode::Demo {
+        if matches!(self.mode, Mode::Demo(_)) {
             self.continue_add(&page, cx);
         } else {
             self.request(page, false, true);

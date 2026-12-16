@@ -360,8 +360,8 @@ impl Music {
                     }),
                 )
                 .child(
-                    self.menu_action("Open in Spotify", "exit", p, cx, move |_, _, cx| {
-                        cx.open_url(&url)
+                    self.menu_action("Open in Spotify", "exit", p, cx, move |_, _, _| {
+                        crate::launch::open_url(&url)
                     }),
                 );
         }
