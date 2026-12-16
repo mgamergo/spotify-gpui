@@ -120,7 +120,7 @@ pub(super) const COMMANDS: &[(Command, &str, &str)] = &[
 ];
 
 struct ShortcutHint {
-    command: Command,
+    title: &'static str,
     keys: String,
     palette: style::Palette,
 }
@@ -137,7 +137,7 @@ impl Render for ShortcutHint {
             .bg(p.raised)
             .border_1()
             .border_color(p.rule)
-            .child(bold(self.command.title(), 13., p.ink))
+            .child(bold(self.title, 13., p.ink))
             .when(!self.keys.is_empty(), |v| {
                 v.child(label(self.keys.clone(), 12., p.accent))
             })
@@ -150,8 +150,17 @@ impl Command {
         move |_, cx| {
             let mut theme = Theme::default();
             let mut keys = String::new();
+            let mut title = self.title();
             if let Some(view) = music.upgrade() {
-                let prefs = &view.read(cx).prefs;
+                let view = view.read(cx);
+                if self == Previous {
+                    title = match view.player.previous_action() {
+                        Some(Control::Seek(_)) => "Restart track",
+                        None => "Previous unavailable",
+                        _ => title,
+                    };
+                }
+                let prefs = &view.prefs;
                 theme = prefs.theme;
                 keys = self
                     .keys(prefs)
@@ -161,7 +170,7 @@ impl Command {
                     .join("  /  ");
             }
             cx.new(|_| ShortcutHint {
-                command: self,
+                title,
                 keys,
                 palette: theme.colors(),
             })

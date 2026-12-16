@@ -21,6 +21,7 @@ pub struct Playback {
     pub shuffle: bool,
     pub repeat: String,
     pub device: String,
+    pub device_type: String,
     pub device_id: Option<String>,
     pub restricted: bool,
     pub disallowed: Vec<String>,
@@ -37,6 +38,7 @@ impl Default for Playback {
             shuffle: false,
             repeat: "off".into(),
             device: String::new(),
+            device_type: String::new(),
             device_id: None,
             restricted: false,
             disallowed: vec![],
@@ -62,6 +64,18 @@ impl Playback {
             _ => return !self.restricted,
         };
         self.allows(required)
+    }
+
+    /// In the controller, Previous can restart a seekable first track. Keep
+    /// MPRIS CanGoPrevious specific to an actual track change.
+    pub fn previous_action(&self) -> Option<Control> {
+        if self.permits(&Control::Previous) {
+            Some(Control::Previous)
+        } else if self.duration() > 1 && self.permits(&Control::Seek(0)) {
+            Some(Control::Seek(0))
+        } else {
+            None
+        }
     }
     pub fn next_repeat(&self) -> &'static str {
         match self.repeat.as_str() {

@@ -10,8 +10,27 @@ impl Music {
             );
             return;
         }
+        if matches!(action, Control::Previous)
+            && let Some(Control::Seek(start)) = self.player.previous_action()
+        {
+            action = Control::Seek(start);
+            self.notice("No previous track available. Restarting this track.", cx);
+        }
         if self.player.backend != Backend::Offline && !self.player.permits(&action) {
-            self.notice("This Spotify device does not allow that control", cx);
+            if self.player.backend == Backend::Connect {
+                self.connection.send(Job::Poll);
+            }
+            self.notice(
+                match action {
+                    _ if self.player.restricted => {
+                        "This player is restricted. Choose another device."
+                    }
+                    Control::Previous => "Spotify can't skip back or restart this track.",
+                    Control::Next => "Spotify can't skip ahead in this queue.",
+                    _ => "This Spotify device does not allow that control",
+                },
+                cx,
+            );
             return;
         }
         if let Control::Seek(ms) = action {

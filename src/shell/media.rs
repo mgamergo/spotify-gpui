@@ -94,7 +94,9 @@ impl Player {
         self.actions.emit(Action::Next)
     }
     fn previous(&self) {
-        self.actions.emit(Action::Previous)
+        if self.can_go_previous() {
+            self.actions.emit(Action::Previous)
+        }
     }
     fn stop(&self) {
         self.actions.emit(Action::Pause)

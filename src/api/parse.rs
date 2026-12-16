@@ -111,6 +111,7 @@ pub fn playback(value: &Value) -> Option<Playback> {
         playing: value["is_playing"].as_bool().unwrap_or(false),
         item: item(&value["item"]),
         device: text(device, "name"),
+        device_type: text(device, "type"),
         progress: value["progress_ms"].as_u64().unwrap_or_default(),
         observed: Instant::now(),
         volume: device["volume_percent"]

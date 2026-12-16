@@ -178,6 +178,10 @@ impl SpotifyApi {
                 } else {
                     request.json(data)
                 };
+            } else if matches!(method, Method::POST | Method::PUT) {
+                // Spotify can reject an empty player command with 411 if the
+                // client omits the length, even when the endpoint takes no body.
+                request = request.header(reqwest::header::CONTENT_LENGTH, 0);
             }
             let response = request
                 .send()
@@ -375,7 +379,12 @@ impl SpotifyApi {
             ),
             Control::Next => (Method::POST, "next".into(), None),
             Control::Previous => (Method::POST, "previous".into(), None),
-            Control::Seek(ms) => (Method::PUT, format!("seek?position_ms={ms}"), None),
+            // The Connect API requires a positive position, including on restart.
+            Control::Seek(ms) => (
+                Method::PUT,
+                format!("seek?position_ms={}", (*ms).max(1)),
+                None,
+            ),
             Control::Volume(n) => (Method::PUT, format!("volume?volume_percent={n}"), None),
             Control::Shuffle => (
                 Method::PUT,
@@ -610,7 +619,7 @@ mod tests {
                 let mut reader = BufReader::new(&stream);
                 let mut path = String::new();
                 reader.read_line(&mut path).unwrap();
-                let mut length = 0;
+                let mut length = None;
                 let mut auth = false;
                 for line in reader.by_ref().lines() {
                     let line = line.unwrap().to_lowercase();
@@ -618,14 +627,17 @@ mod tests {
                         break;
                     }
                     if let Some(s) = line.strip_prefix("content-length: ") {
-                        length = s.parse().unwrap();
+                        assert!(length.replace(s.parse::<usize>().unwrap()).is_none());
                     }
                     if line == "authorization: bearer fixture" {
                         auth = true;
                     }
                 }
                 assert!(auth);
-                let mut content = vec![0; length];
+                if path.starts_with("POST ") || path.starts_with("PUT ") {
+                    assert!(length.is_some(), "Missing Content-Length for {path}");
+                }
+                let mut content = vec![0; length.unwrap_or(0)];
                 reader.read_exact(&mut content).unwrap();
                 write!(stream,"HTTP/1.1 {status}\r\nConnection: close\r\nRetry-After: 13\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
                 requests.push((path, String::from_utf8(content).unwrap()));
@@ -955,6 +967,70 @@ mod tests {
                 .contains("include_groups=album,single&limit=10 ")
         );
         assert!(requests[1].0.contains("offset=10&limit=10 "));
+    }
+
+    #[test]
+    fn empty_connect_commands_declare_zero_length_and_keep_the_target() {
+        let (mut api, worker) = script(vec![("204 No Content", ""); 4]);
+        let state = Playback {
+            backend: crate::player::Backend::Connect,
+            device_id: Some("headphones".into()),
+            ..Default::default()
+        };
+        for action in [Control::Next, Control::Previous, Control::Toggle] {
+            api.control(&action, &state).unwrap();
+        }
+        api.edit(&Edit::Enqueue {
+            track: track(),
+            device_id: "headphones".into(),
+        })
+        .unwrap();
+        let sent = worker.join().unwrap();
+        for ((path, body), (method, destination)) in sent.iter().zip([
+            ("POST", "next"),
+            ("POST", "previous"),
+            ("PUT", "play"),
+            ("POST", "queue"),
+        ]) {
+            assert!(path.starts_with(&format!(
+                "{method} /v1/me/player/{destination}?device_id=headphones"
+            )));
+            assert!(body.is_empty());
+        }
+    }
+
+    #[test]
+    fn previous_restarts_only_when_skipping_is_blocked_but_seeking_is_allowed() {
+        let mut data = json!({
+            "device":{"id":"laptop","type":"Computer"},
+            "item":{"uri":"spotify:track:0123456789012345678901","name":"First","duration_ms":120000},
+            "actions":{"disallows":{"skipping_prev":true}}
+        });
+        let state = parse::playback(&data).unwrap();
+        assert_eq!(state.device_type, "Computer");
+        let (mut api, worker) = fixture("204 No Content", "");
+        assert!(!state.permits(&Control::Previous));
+        api.control(&state.previous_action().unwrap(), &state)
+            .unwrap();
+        let sent = worker.join().unwrap();
+        assert!(
+            sent[0]
+                .0
+                .starts_with("PUT /v1/me/player/seek?position_ms=1&device_id=laptop ")
+        );
+        assert!(sent[0].1.is_empty());
+
+        let previous = |data: &Value| parse::playback(data).unwrap().previous_action();
+        data["actions"]["disallows"]["seeking"] = json!(true);
+        assert!(previous(&data).is_none());
+        data["actions"]["disallows"]["skipping_prev"] = json!(false);
+        assert!(matches!(previous(&data), Some(Control::Previous)));
+        data["device"]["is_restricted"] = json!(true);
+        assert!(previous(&data).is_none());
+        data["device"]["is_restricted"] = json!(false);
+        data["actions"]["disallows"] = json!({"skipping_prev":true});
+        data["item"] = Value::Null;
+        assert!(previous(&data).is_none());
     }
 
     #[test]
