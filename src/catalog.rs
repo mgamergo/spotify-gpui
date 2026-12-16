@@ -149,7 +149,7 @@ impl Page {
 
 #[derive(Default)]
 pub struct Catalog {
-    lists: HashMap<Page, Vec<Media>>,
+    lists: HashMap<Page, Arc<Vec<Media>>>,
     updated: HashMap<Page, u64>,
     by_uri: HashMap<String, Media>,
     liked: HashSet<String>,
@@ -161,7 +161,10 @@ impl Catalog {
         self.by_uri.get(uri).cloned()
     }
     pub fn list(&self, page: &Page) -> &[Media] {
-        self.lists.get(page).map_or(&[], Vec::as_slice)
+        self.lists.get(page).map_or(&[], |list| list.as_slice())
+    }
+    pub fn snapshot(&self, page: &Page) -> Arc<Vec<Media>> {
+        self.lists.get(page).cloned().unwrap_or_default()
     }
     pub fn liked(&self, uri: &str) -> bool {
         self.liked.contains(uri)
@@ -178,7 +181,7 @@ impl Catalog {
     pub fn set_liked(&mut self, item: Media, like: bool) {
         self.updated
             .insert(Page::Liked, crate::storage::timestamp());
-        let list = self.lists.entry(Page::Liked).or_default();
+        let list = Arc::make_mut(self.lists.entry(Page::Liked).or_default());
         if like {
             self.liked.insert(item.uri.clone());
             if !list.iter().any(|i| i.uri == item.uri) {
@@ -195,7 +198,7 @@ impl Catalog {
         let used: HashSet<_> = self
             .lists
             .values()
-            .flatten()
+            .flat_map(|items| items.iter())
             .map(|i| i.uri.as_str())
             .chain(self.lists.keys().filter_map(|p| {
                 if let Page::Open(uri) = p {
@@ -274,7 +277,7 @@ impl Catalog {
         for item in &items {
             self.remember(item.clone());
         }
-        if self.lists.insert(page, items).is_some() {
+        if self.lists.insert(page, Arc::new(items)).is_some() {
             self.drop_orphans();
         }
     }
@@ -313,17 +316,27 @@ impl Index {
 
     pub fn search(&self, query: &str, liked: &HashSet<String>) -> Vec<Media> {
         let (kind, only_liked, text) = query_parts(query);
+        const LIMIT: usize = 200;
         let needle = text.to_lowercase();
-        let mut matches = Vec::new();
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
+        let mut perfect = 0;
+        let mut matches = Vec::with_capacity(LIMIT);
         for (index, (item, haystack)) in self.rows.iter().enumerate() {
             if kind.is_some_and(|k| k != item.kind) || only_liked && !liked.contains(&item.uri) {
                 continue;
             }
-            if let Some(score) = rank(haystack, &needle) {
+            let exact = finder.find(haystack.as_bytes()).map(|pos| pos.min(255));
+            if let Some(score) = exact.or_else(|| fuzzy_rank(haystack, &needle)) {
                 matches.push((score, index));
+                if score == 0 {
+                    perfect += 1;
+                    // Later rows cannot beat these prefix matches, even in a tie.
+                    if perfect == LIMIT {
+                        break;
+                    }
+                }
             }
         }
-        const LIMIT: usize = 200;
         if matches.len() > LIMIT {
             matches.select_nth_unstable(LIMIT);
             matches.truncate(LIMIT);
@@ -349,10 +362,7 @@ pub fn query_parts(q: &str) -> (Option<Kind>, bool, &str) {
     }
 }
 
-fn rank(haystack: &str, needle: &str) -> Option<usize> {
-    if let Some(pos) = haystack.find(needle) {
-        return Some(pos.min(255));
-    }
+fn fuzzy_rank(haystack: &str, needle: &str) -> Option<usize> {
     let mut tail = haystack;
     let mut gap = 0;
     for c in needle.chars() {
@@ -421,6 +431,34 @@ mod tests {
             assert!(parse_link(bad).is_none());
         }
     }
+    #[test]
+    fn cached_views_share_lists_until_a_local_edit() {
+        let mut catalog = Catalog::default();
+        catalog.insert(Page::Liked, synthetic(8));
+        let mut view = catalog.snapshot(&Page::Liked);
+        assert!(Arc::ptr_eq(&view, &catalog.snapshot(&Page::Liked)));
+        Arc::make_mut(&mut view).reverse();
+        assert_eq!(catalog.list(&Page::Liked)[0], view[7]);
+        catalog.set_liked(view[0].clone(), false);
+        assert_eq!(view.len(), 8);
+        assert_eq!(catalog.list(&Page::Liked).len(), 7);
+    }
+
+    #[test]
+    fn exact_unicode_matches_sort_before_subsequences_and_prefix_ties_are_stable() {
+        let mut catalog = Catalog::default();
+        let mut songs = synthetic(420);
+        Arc::make_mut(&mut songs[0]).title = "Café au lait".into();
+        Arc::make_mut(&mut songs[1]).title = "Élan".into();
+        catalog.insert(Page::Recent, songs.clone());
+        assert_eq!(
+            catalog.search("él")[..2],
+            [songs[1].clone(), songs[0].clone()]
+        );
+        assert_eq!(catalog.search("nor"), songs[2..202]);
+        assert_eq!(catalog.search(""), songs[..200]);
+    }
+
     #[test]
     fn ranked_search_and_likes() {
         let mut c = Catalog::default();

@@ -126,7 +126,7 @@ impl Music {
 
     pub(super) fn update_rows(&mut self) {
         self.rows = match self.page {
-            Page::Search if self.query.trim_start().starts_with('>') => vec![],
+            Page::Search if self.query.trim_start().starts_with('>') => Arc::default(),
             Page::Search => {
                 let start = Instant::now();
                 let mut local = self.catalog.search(&self.query);
@@ -139,16 +139,16 @@ impl Music {
                         .filter(|i| seen.insert(i.uri.clone()))
                         .cloned(),
                 );
-                local
+                Arc::new(local)
             }
-            Page::Queue => self.queue.clone(),
-            _ => self.catalog.list(&self.page).to_vec(),
+            Page::Queue => Arc::new(self.queue.clone()),
+            _ => self.catalog.snapshot(&self.page),
         };
         if let Some(text) = &self.filter
             && !text.trim().is_empty()
         {
             let needle = text.trim().to_lowercase();
-            self.rows.retain(|i| {
+            Arc::make_mut(&mut self.rows).retain(|i| {
                 [&i.title, &i.artist, &i.album]
                     .iter()
                     .any(|v| v.to_lowercase().contains(&needle))
@@ -156,10 +156,16 @@ impl Music {
         }
         match self.sort {
             Sort::Original => {}
-            Sort::Title => self.rows.sort_by_cached_key(|i| i.title.to_lowercase()),
-            Sort::Artist => self.rows.sort_by_cached_key(|i| i.artist.to_lowercase()),
-            Sort::Album => self.rows.sort_by_cached_key(|i| i.album.to_lowercase()),
-            Sort::Duration => self.rows.sort_by_key(|i| i.duration),
+            Sort::Title => {
+                Arc::make_mut(&mut self.rows).sort_by_cached_key(|i| i.title.to_lowercase())
+            }
+            Sort::Artist => {
+                Arc::make_mut(&mut self.rows).sort_by_cached_key(|i| i.artist.to_lowercase())
+            }
+            Sort::Album => {
+                Arc::make_mut(&mut self.rows).sort_by_cached_key(|i| i.album.to_lowercase())
+            }
+            Sort::Duration => Arc::make_mut(&mut self.rows).sort_by_key(|i| i.duration),
         }
         self.selected = self.selected.min(self.visible_count().saturating_sub(1));
         self.marked.clear();
@@ -210,7 +216,7 @@ impl Music {
         } else if let Some(uri) = uri
             && self.player.backend == Backend::Desktop
         {
-            self.rows = vec![
+            self.rows = Arc::new(vec![
                 catalog::Item {
                     title: "Open in Spotify desktop".into(),
                     artist: uri.clone(),
@@ -219,7 +225,7 @@ impl Music {
                     ..Default::default()
                 }
                 .into(),
-            ];
+            ]);
         }
         cx.notify();
     }

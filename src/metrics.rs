@@ -125,6 +125,10 @@ impl Sample {
     }
 }
 
+pub fn pss_mb() -> Result<f64> {
+    Ok(Usage::measure(&[process::id()])?.mb())
+}
+
 pub fn gpu_memory() -> String {
     // Each DRM client may expose several descriptors. Count each client once.
     let mut clients = std::collections::HashSet::new();

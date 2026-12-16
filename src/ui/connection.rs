@@ -160,7 +160,7 @@ impl Music {
         self.debounce = None;
         self.dialog = None;
         self.lyrics = super::lyrics::Lyrics::default();
-        self.rows.clear();
+        self.rows = Arc::default();
         self.history.clear();
         self.forward.clear();
         self.query.clear();

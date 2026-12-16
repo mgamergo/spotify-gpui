@@ -1,3 +1,4 @@
+mod benchmark;
 mod lyrics;
 use crate::shell::{Launch, Shell};
 mod collection;
@@ -19,7 +20,7 @@ use edits::{Dialog, Undo};
 use input::TextInput;
 use keyboard::Command;
 use navigation::{Sort, Visit};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 mod input;
 pub use style::Theme;
 mod art;
@@ -137,7 +138,7 @@ struct Music {
     art: Artwork,
     player: Playback,
     page: Page,
-    rows: Vec<Media>,
+    rows: Arc<Vec<Media>>,
     selected: usize,
     history: Vec<Visit>,
     forward: Vec<Visit>,
@@ -247,7 +248,7 @@ impl Music {
             art: Artwork::default(),
             player: Playback::default(),
             page: Page::Home,
-            rows: vec![],
+            rows: Arc::default(),
             selected: 0,
             history: vec![],
             forward: vec![],
@@ -421,52 +422,20 @@ impl Music {
             let this = cx.entity().downgrade();
             window.on_next_frame(move |win, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.startup = Some(start.elapsed());
+                    let elapsed = start.elapsed();
+                    this.startup = Some(elapsed);
+                    if std::env::var_os("SPOTIFY_GPUI_TIMING").is_some() {
+                        println!("first_frame_callback_us={}", elapsed.as_micros());
+                    }
                     if this.prefs.compact && this.before_mini.is_none() {
                         this.prefs.compact = false;
                         this.mini(win, cx);
                     }
                     if this.mode == Mode::Benchmark {
-                        println!(
-                            "first_frame_callback_ms={:.2}",
-                            start.elapsed().as_secs_f64() * 1000.
-                        );
-                        let rows = catalog::synthetic(100_000);
-                        this.catalog.insert(Page::Liked, rows);
-                        let mut samples = vec![];
-                        for q in [
-                            "northern",
-                            "north lig",
-                            "lights 056",
-                            "99999",
-                            "session 133",
-                            "missing title",
-                            "enble 20",
-                        ] {
-                            let start = Instant::now();
-                            std::hint::black_box(this.catalog.search(q));
-                            samples.push(start.elapsed().as_micros());
-                        }
-                        println!("search_100k_us={samples:?}");
-                        this.go(Page::Liked, cx);
+                        benchmark::start(this, win, cx);
                     }
                 });
             });
-        } else if self.mode == Mode::Benchmark && self.page == Page::Liked {
-            let start = *self.bench_started.get_or_insert_with(Instant::now);
-            if self.frame_count == 300 || start.elapsed() > Duration::from_secs(12) {
-                println!(
-                    "list_frames={} fps={:.1}",
-                    self.frame_count,
-                    self.frame_count as f64 / start.elapsed().as_secs_f64()
-                );
-                window.remove_window();
-            } else {
-                self.frame_count += 1;
-                self.list
-                    .scroll_to_item(self.frame_count * 3, ScrollStrategy::Top);
-                window.request_animation_frame();
-            }
         }
     }
 }
