@@ -1,7 +1,61 @@
 use super::*;
 
 impl Music {
+    fn choose_player(&mut self, action: Control, cx: &mut Context<Self>) {
+        if self.panel != Some(Panel::Devices) {
+            self.toggle(Panel::Devices, cx);
+        }
+        if action.selection().is_some() {
+            self.connection.requested = Some(action);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn play_on_device(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(device) = self
+            .connection
+            .devices
+            .iter()
+            .find(|device| device.id == id)
+            .filter(|device| self.connection.online && !device.id.is_empty() && !device.restricted)
+        else {
+            self.notice("Device unavailable. Refresh and choose another player.", cx);
+            return;
+        };
+        let Some(request) = &self.connection.requested else {
+            if !device.active {
+                self.edit(Edit::Transfer(id.to_owned()), cx);
+            }
+            return;
+        };
+        let Some(target) = device.start_target(request) else {
+            return;
+        };
+        let message = format!("Starting playback on {}…", device.name);
+        self.connection.send(Job::Command(request.clone(), target));
+        self.close_panel();
+        self.notice(message, cx);
+    }
+
     pub(super) fn control(&mut self, mut action: Control, cx: &mut Context<Self>) {
+        // OpenUri can change songs under Spotify desktop shuffle. With a
+        // signed-in account keep the exact play request until a device is chosen.
+        let choose = match self.player.backend {
+            Backend::Offline => true,
+            Backend::Desktop => {
+                action.selection().is_some() && self.connection.online
+                    || matches!(action, Control::Sequence(_) | Control::Context(_, _))
+            }
+            Backend::Connect => {
+                action.selection().is_some()
+                    && (self.player.restricted || self.panel == Some(Panel::Devices))
+            }
+            Backend::Demo => false,
+        };
+        if choose && self.mode == Mode::Normal {
+            self.choose_player(action, cx);
+            return;
+        }
         if self.player.backend == Backend::Connect && self.player.device_id.is_none() {
             self.connection.send(Job::Poll);
             self.notice(
@@ -40,28 +94,12 @@ impl Music {
             self.prefs.volume = n;
         }
         match self.player.backend {
-            Backend::Offline => {
-                if self.connection.online {
-                    self.toggle(Panel::Devices, cx);
-                    self.notice("Choose a playback device first", cx)
-                } else {
-                    self.go(Page::Settings, cx);
-                    self.notice("Open Spotify desktop or connect your account", cx)
-                }
-                return;
-            }
+            Backend::Offline => return,
             Backend::Connect => {
                 self.connection
                     .send(Job::Command(action.clone(), self.player.clone()));
             }
             Backend::Desktop => {
-                if matches!(action, Control::Sequence(_) | Control::Context(_, _)) {
-                    self.notice(
-                        "Playing a sequence needs an active Spotify Connect device",
-                        cx,
-                    );
-                    return;
-                }
                 if let Some(runtime) = &self.connection.runtime {
                     runtime.desktop(action.clone(), &self.player);
                 }

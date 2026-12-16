@@ -100,8 +100,12 @@ impl Music {
             .when(self.width > 600., |v| {
                 v.child(
                     row()
+                        .id("playback-status")
                         .gap_2()
                         .mr_2()
+                        .cursor_pointer()
+                        .tooltip(Command::Devices.hint(cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle(Panel::Devices, cx)))
                         .child(div().size(px(6.)).rounded_full().bg(
                             if self.player.backend == Backend::Offline {
                                 p.faint
@@ -478,7 +482,7 @@ impl Music {
         let message = if desktop {
             "Open a track from a Spotify link, or press play to resume on this computer."
         } else if self.connection.online {
-            "Choose an available device to play your music."
+            "Open Spotify desktop to listen here, or choose a Spotify Connect player."
         } else {
             "Open Spotify on this computer for instant media controls, or connect your account to browse your saved music."
         };

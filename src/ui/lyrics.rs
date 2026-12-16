@@ -176,7 +176,7 @@ impl Music {
                                 if this.lyrics.expanded {
                                     this.expand_lyrics(w, cx);
                                 }
-                                this.panel = None;
+                                this.close_panel();
                                 this.lyrics.document = None;
                                 this.lyrics.current.set(None);
                                 cx.notify();

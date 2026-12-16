@@ -206,10 +206,38 @@ fn enqueue(queue: &mut VecDeque<Job>, job: Job) {
     queue.insert(pos, job);
 }
 
+enum TrackChange {
+    Start(Media),
+    Leave(Media),
+}
+
+impl TrackChange {
+    fn after(action: &Control, previous: &Playback) -> Option<Self> {
+        match action {
+            Control::Next | Control::Previous if previous.permits(action) => {
+                previous.item.clone().map(Self::Leave)
+            }
+            _ => action
+                .selection()
+                .filter(|item| item.kind == crate::catalog::Kind::Track)
+                .cloned()
+                .map(Self::Start),
+        }
+    }
+
+    fn still_pending(&self, state: Option<&Playback>) -> bool {
+        match self {
+            Self::Start(track) => !state.is_some_and(|s| s.playing && s.same(track)),
+            Self::Leave(track) => state.is_none_or(|s| s.item.is_none() || s.same(track)),
+        }
+    }
+}
+
 fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
     let mut api: Option<SpotifyApi> = None;
     let mut pending = VecDeque::new();
     let mut next_poll = Instant::now();
+    let mut transition: Option<TrackChange> = None;
     loop {
         if pending.is_empty() {
             let wait = if api.is_some() {
@@ -257,6 +285,7 @@ fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
             }
             Job::Logout => {
                 api = None;
+                transition = None;
                 Event::LoggedOut(api::forget())
             }
             job => {
@@ -266,12 +295,21 @@ fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
                 match job {
                     Job::Poll => {
                         let state = service.playback();
-                        let seconds = if state.is_err() { 45 } else { 12 };
-                        next_poll = Instant::now() + Duration::from_secs(seconds);
+                        // Connect can acknowledge a skip before reporting the new
+                        // track and its permissions. Recheck once without replaying the command.
+                        let delay = match (&state, transition.take()) {
+                            (Err(_), _) => Duration::from_secs(45),
+                            (Ok(state), Some(change)) if change.still_pending(state.as_ref()) => {
+                                Duration::from_millis(450)
+                            }
+                            _ => Duration::from_secs(12),
+                        };
+                        next_poll = Instant::now() + delay;
                         Event::Connect(state)
                     }
                     Job::Command(action, previous) => match service.control(&action, &previous) {
                         Ok(()) => {
+                            transition = TrackChange::after(&action, &previous);
                             next_poll = Instant::now() + Duration::from_millis(350);
                             if previous.restart_target(&action).is_some() {
                                 Event::Restarted
@@ -319,6 +357,27 @@ fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stale_skip_or_start_needs_another_read_but_a_restart_does_not() {
+        let songs = crate::catalog::synthetic(2);
+        let mut current = Playback {
+            item: Some(songs[0].clone()),
+            playing: true,
+            ..Playback::default()
+        };
+        let skip = TrackChange::after(&Control::Next, &current).unwrap();
+        let start = TrackChange::after(&Control::Play(songs[1].clone()), &current).unwrap();
+        for change in [&skip, &start] {
+            assert!(change.still_pending(None));
+            assert!(change.still_pending(Some(&current)));
+        }
+        current.item = Some(songs[1].clone());
+        assert!(!skip.still_pending(Some(&current)));
+        assert!(!start.still_pending(Some(&current)));
+        current.disallowed.push("skipping_prev".into());
+        assert!(TrackChange::after(&Control::Previous, &current).is_none());
+    }
+
     #[test]
     fn interactive_writes_are_ordered_and_search_is_coalesced() {
         let mut q = VecDeque::new();

@@ -36,6 +36,46 @@ impl Music {
         .detach();
     }
 
+    fn open_player(&mut self, cx: &mut Context<Self>) {
+        if self.connection.discovery.is_some() {
+            return;
+        }
+        // MPRIS often appears before the new player is listed by Connect.
+        // Discovery is read-only. Closing the chooser cancels the remaining polls.
+        self.connection.discovery = Some(cx.spawn(async move |this, cx| {
+            let launched = cx
+                .background_executor()
+                .spawn(async { crate::launch::spotify(None) })
+                .await;
+            if launched {
+                for delay in [900, 1600, 3500] {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(delay))
+                        .await;
+                    if !this
+                        .update(cx, |this, _| {
+                            if this.connection.online {
+                                this.connection.send(Job::Devices);
+                            }
+                            this.connection.online
+                        })
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.connection.discovery = None;
+                if !launched {
+                    this.notice("Open Spotify desktop from your launcher and sign in.", cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn output_view(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let mut view = col()
             .flex_shrink_0()
@@ -43,37 +83,64 @@ impl Music {
             .pb_3()
             .border_b_1()
             .border_color(p.rule)
-            .child(bold("Linux default output", 14., p.ink));
+            .child(bold("This computer", 14., p.ink));
         if self.connection.output_busy {
-            return view.child(paragraph("Checking audio…", p));
-        }
-        let output = match &self.connection.output {
-            Some(Ok(output)) => output,
-            Some(Err(error)) => return view.child(paragraph(error.clone(), p)),
-            None => return view,
-        };
-        view = view.child(paragraph(output.default.clone(), p).text_color(p.accent));
-        if let Some(current) = &output.spotify {
-            if let Some(route) = output.mismatch() {
-                view = view
-                    .child(paragraph(format!("Spotify desktop is using {current}."), p))
-                    .child(
-                        button("follow-output", "Use Linux default", p, true).on_click(
-                            cx.listener(move |this, _, _, cx| this.check_output(Some(route), cx)),
-                        ),
+            view = view.child(paragraph("Checking Linux output…", p));
+        } else if let Some(output) = &self.connection.output {
+            match output {
+                Err(error) => view = view.child(paragraph(error.clone(), p)),
+                Ok(output) => {
+                    view = view.child(
+                        paragraph(format!("Linux default · {}", output.default), p)
+                            .text_color(p.accent),
                     );
-            } else {
-                view = view.child(paragraph("Spotify desktop uses this output.", p));
+                    if let Some(current) = &output.spotify {
+                        if let Some(route) = output.mismatch() {
+                            view = view
+                                .child(paragraph(format!("Spotify desktop is using {current}."), p))
+                                .child(
+                                    button("follow-output", "Use Linux default", p, true).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.check_output(Some(route), cx)
+                                        }),
+                                    ),
+                                );
+                        } else {
+                            view = view.child(paragraph("Spotify desktop uses this output.", p));
+                        }
+                    } else if self.connection.requested.is_none()
+                        && self.connection.desktop.is_some()
+                    {
+                        view = view.child(paragraph(
+                            "No local Spotify audio. Check the active player.",
+                            p,
+                        ));
+                    }
+                }
             }
-        } else {
+        }
+        if self.connection.online && self.connection.requested.is_some() {
             view = view.child(paragraph(
-                "No Spotify desktop audio detected. Check the active player or browser.",
+                if self.connection.desktop.is_some() {
+                    "Choose this computer under Spotify Connect to start playback."
+                } else {
+                    "Open Spotify desktop, then choose this computer below."
+                },
                 p,
             ));
-            if self.connection.desktop.is_none() {
+        } else if self.connection.desktop.is_none() {
+            view = view.child(paragraph(
+                "Open Spotify desktop to listen on this computer.",
+                p,
+            ));
+        }
+        if self.connection.desktop.is_none() {
+            if self.connection.discovery.is_some() {
+                view = view.child(paragraph("Starting Spotify desktop…", p));
+            } else {
                 view = view.child(
-                    button("devices-open-desktop", "Open Spotify desktop", p, false)
-                        .on_click(cx.listener(|this, _, _, cx| this.launch_desktop(None, cx))),
+                    button("devices-open-desktop", "Open Spotify desktop", p, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_player(cx))),
                 );
             }
         }
@@ -93,10 +160,16 @@ impl Music {
                 .flex_shrink_0()
                 .child(self.lyrics_view(false, window, p, cx));
         }
+        let request = self
+            .connection
+            .requested
+            .as_ref()
+            .filter(|_| panel == Panel::Devices);
         let heading = match panel {
             Panel::NowPlaying => "Now playing",
             Panel::Queue => "Queue",
             Panel::Lyrics => "Lyrics",
+            Panel::Devices if request.is_some() => "Where to play",
             Panel::Devices => "Playback devices",
         };
         let mut body = col()
@@ -105,7 +178,10 @@ impl Music {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        if let Some(item) = &self.player.item {
+        if let Some(item) = request
+            .and_then(Control::selection)
+            .or(self.player.item.as_ref())
+        {
             if panel == Panel::NowPlaying {
                 let song = item.clone();
                 let liked = self.catalog.liked(&item.uri);
@@ -179,7 +255,7 @@ impl Music {
                                 .h(px(29.))
                                 .px_3()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.panel = None;
+                                    this.close_panel();
                                     this.go(Page::Queue, cx)
                                 })),
                         ),
@@ -245,6 +321,17 @@ impl Music {
                 }
             }
             Panel::Devices => {
+                match request {
+                    Some(Control::Sequence(items)) if items.len() > 1 => {
+                        body = body.child(label(format!("{} tracks", items.len()), 12., p.sub));
+                    }
+                    Some(Control::Context(uri, Some(track)))
+                        if *uri == track.album_uri && !track.album.is_empty() =>
+                    {
+                        body = body.child(label(format!("From {}", track.album), 12., p.sub));
+                    }
+                    _ => {}
+                }
                 if self.mode == Mode::Normal {
                     body = body.child(self.output_view(p, cx)).child(bold(
                         "Spotify Connect",
@@ -278,6 +365,8 @@ impl Music {
                                         .child(label(
                                             if device.restricted {
                                                 "Restricted"
+                                            } else if request.is_some() {
+                                                "Play here"
                                             } else if device.active {
                                                 "Current device"
                                             } else {
@@ -287,13 +376,18 @@ impl Music {
                                             p.sub,
                                         )),
                                 )
-                                .when(!device.active && !device.restricted, |v| {
-                                    v.cursor_pointer().hover(move |v| v.bg(p.raised)).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.edit(Edit::Transfer(id.clone()), cx)
-                                        }),
-                                    )
-                                }),
+                                .when(
+                                    (!device.active || request.is_some())
+                                        && !device.restricted
+                                        && !device.id.is_empty(),
+                                    |v| {
+                                        v.cursor_pointer().hover(move |v| v.bg(p.raised)).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.play_on_device(&id, cx)
+                                            }),
+                                        )
+                                    },
+                                ),
                         );
                     }
                     if self.connection.devices.is_empty() {
@@ -312,7 +406,7 @@ impl Music {
                         .child(
                             button("device-settings", "Account settings", p, true).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.panel = None;
+                                    this.close_panel();
                                     this.go(Page::Settings, cx)
                                 }),
                             ),

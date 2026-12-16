@@ -14,6 +14,8 @@ pub(super) struct Connection {
     pub desktop: Option<Playback>,
     pub connect: Option<Playback>,
     pub devices: Vec<Device>,
+    pub requested: Option<Control>,
+    pub discovery: Option<Task<()>>,
     pub output: Option<Result<crate::audio::Output, String>>,
     pub output_busy: bool,
     pub remote_queue: Vec<Media>,
@@ -187,7 +189,7 @@ impl Music {
         self.remote_results.clear();
         self.selected = 0;
         self.marked.clear();
-        self.panel = None;
+        self.close_panel();
         self.undo = None;
         self.filter = None;
         self.input.update(cx, |field, cx| field.set("", cx));
@@ -464,6 +466,13 @@ impl Music {
             Event::Desktop(state) => {
                 let before = self.connection.desktop.is_some();
                 self.connection.desktop = state.clone();
+                if !before
+                    && state.is_some()
+                    && self.panel == Some(Panel::Devices)
+                    && self.connection.online
+                {
+                    self.connection.send(Job::Devices);
+                }
                 if self.connection.connect.is_none() {
                     let next = state.unwrap_or_default();
                     if next.item == self.player.item
@@ -520,7 +529,10 @@ impl Music {
             }
             Event::Devices(result) => match result {
                 Ok(devices) => self.connection.devices = devices,
-                Err(e) => self.notice(e.to_string(), cx),
+                Err(e) => {
+                    self.connection.devices.clear();
+                    self.notice(e.to_string(), cx);
+                }
             },
             Event::Queue(_) if self.player.backend != Backend::Connect => return,
             Event::Queue(result) => match result {

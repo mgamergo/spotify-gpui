@@ -271,14 +271,11 @@ impl Music {
             return;
         }
         if item.kind == Kind::Track {
-            let action = if let Page::Open(uri) = &self.page
-                && self.player.backend != Backend::Desktop
-                && self
-                    .catalog
-                    .get(uri)
-                    .is_some_and(|p| matches!(p.kind, Kind::Playlist | Kind::Album))
-            {
-                Control::Context(uri.clone(), Some(item))
+            let action = if self.connection.online || self.player.backend == Backend::Demo {
+                let parent = self
+                    .collection_item()
+                    .filter(|parent| matches!(parent.kind, Kind::Playlist | Kind::Album));
+                Control::track(item, parent.as_ref().map(|parent| parent.uri.as_str()))
             } else {
                 Control::Play(item)
             };
@@ -294,12 +291,18 @@ impl Music {
             self.go(page, cx);
         }
     }
+    pub(super) fn close_panel(&mut self) {
+        self.panel = None;
+        self.connection.requested = None;
+        self.connection.discovery = None;
+    }
+
     pub(super) fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        self.panel = if self.panel == Some(panel) {
-            None
-        } else {
-            Some(panel)
-        };
+        let open = self.panel != Some(panel);
+        self.close_panel();
+        if open {
+            self.panel = Some(panel);
+        }
         if self.panel == Some(Panel::Queue) && self.connection.online {
             self.connection.send(Job::Queue);
         }

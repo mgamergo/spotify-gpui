@@ -1,4 +1,4 @@
-use crate::catalog::Media;
+use crate::catalog::{Kind, Media};
 use std::time::Instant;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -118,10 +118,99 @@ pub enum Control {
     Repeat,
 }
 
+impl Control {
+    pub fn selection(&self) -> Option<&Media> {
+        match self {
+            Self::Play(item) | Self::Context(_, Some(item)) => Some(item),
+            Self::Sequence(items) => items.first(),
+            _ => None,
+        }
+    }
+
+    pub fn track(item: Media, collection: Option<&str>) -> Self {
+        // A single URI leaves Next without a queue. A URI list can start on
+        // a different song under shuffle. An offset identifies the selected
+        // track within its album or the collection the user is viewing.
+        if let Some(uri) = collection {
+            Self::Context(uri.to_owned(), Some(item))
+        } else if Kind::from_uri(&item.album_uri) == Some(Kind::Album) {
+            Self::Context(item.album_uri.clone(), Some(item))
+        } else {
+            Self::Play(item)
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
     pub name: String,
     pub active: bool,
     pub restricted: bool,
+}
+
+impl Device {
+    pub fn start_target(&self, request: &Control) -> Option<Playback> {
+        if self.restricted || self.id.is_empty() || request.selection().is_none() {
+            return None;
+        }
+        Some(Playback {
+            backend: Backend::Connect,
+            device: self.name.clone(),
+            device_id: Some(self.id.clone()),
+            ..Playback::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_keeps_its_collection_or_uses_a_valid_source_album() {
+        let mut item = crate::catalog::synthetic(1).pop().unwrap();
+        assert!(matches!(
+            Control::track(item.clone(), None),
+            Control::Play(_)
+        ));
+        let album = "spotify:album:0123456789012345678901";
+        std::sync::Arc::make_mut(&mut item).album_uri = album.into();
+        let playlist = "spotify:playlist:1123456789012345678901";
+        for parent in [Some(playlist), Some(album), None] {
+            let action = Control::track(item.clone(), parent);
+            assert_eq!(action.selection(), Some(&item));
+            assert!(
+                matches!(action, Control::Context(ref uri, Some(_)) if uri == parent.unwrap_or(album))
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_choice_only_starts_explicit_selections_on_controllable_players() {
+        let mut device = Device {
+            id: "speaker".into(),
+            name: "Speaker".into(),
+            restricted: false,
+            active: false,
+        };
+        for action in [
+            Control::Toggle,
+            Control::Next,
+            Control::Seek(1),
+            Control::Sequence(vec![]),
+        ] {
+            assert!(device.start_target(&action).is_none());
+        }
+        let order = Control::Sequence(crate::catalog::synthetic(2));
+        assert_eq!(
+            device.start_target(&order).unwrap().device_id.as_deref(),
+            Some("speaker")
+        );
+        device.restricted = true;
+        assert!(device.start_target(&order).is_none());
+        device.restricted = false;
+        device.id.clear();
+        assert!(device.start_target(&order).is_none());
+    }
 }

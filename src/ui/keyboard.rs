@@ -402,7 +402,7 @@ impl Music {
                 if self.filter.is_some() {
                     self.clear_filter(cx);
                 } else if self.panel.is_some() {
-                    self.panel = None;
+                    self.close_panel();
                 } else if !self.marked.is_empty() {
                     self.marked.clear();
                 } else if self.prefs.compact {

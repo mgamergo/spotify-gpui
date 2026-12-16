@@ -139,7 +139,7 @@ impl Music {
             }
             Edit::Transfer(_) => {
                 self.notice("Transfer requested. Waiting for Spotify.", cx);
-                self.panel = None;
+                self.close_panel();
             }
             Edit::Enqueue { .. } => {
                 self.connection.send(Job::Queue);

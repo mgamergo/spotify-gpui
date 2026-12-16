@@ -1184,6 +1184,28 @@ mod tests {
     }
 
     #[test]
+    fn inactive_device_starts_the_selection_directly_without_a_transfer() {
+        let (mut api, requests) = script(vec![("204 No Content", "")]);
+        let device = Device {
+            id: "desk&other".into(),
+            name: "Desk".into(),
+            active: false,
+            restricted: false,
+        };
+        let request = Control::Play(track());
+        let target = device.start_target(&request).unwrap();
+        api.control(&request, &target).unwrap();
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .0
+                .starts_with("PUT /v1/me/player/play?device_id=desk%26other ")
+        );
+        assert_eq!(json_body(&requests[0]), json!({"uris":[track().uri]}));
+    }
+
+    #[test]
     fn play_context_and_custom_queue_use_distinct_playback_requests() {
         let (mut api, worker) = script(vec![("204 No Content", ""), ("204 No Content", "")]);
         let state = Playback {

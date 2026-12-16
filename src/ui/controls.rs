@@ -239,9 +239,18 @@ impl Music {
     }
 
     fn now(&self, wide: bool, side: f32, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let item = self.player.item.as_ref();
+        let pending = self
+            .connection
+            .requested
+            .as_ref()
+            .and_then(Control::selection);
+        let item = self.player.item.as_ref().or(pending);
         let title = item.map_or_else(|| "Nothing playing".into(), |i| i.title.clone());
-        let subtitle = item.map_or_else(|| "Choose a track".into(), |i| i.artist.clone());
+        let subtitle = match &self.player.item {
+            Some(current) => current.artist.clone(),
+            None if pending.is_some() => "Choose a player".into(),
+            None => "Choose a track".into(),
+        };
         row()
             .id("now")
             .gap_3()
@@ -265,7 +274,11 @@ impl Music {
                 if this.prefs.compact {
                     this.mini(window, cx);
                 }
-                this.toggle(Panel::NowPlaying, cx)
+                if this.player.item.is_some() {
+                    this.toggle(Panel::NowPlaying, cx)
+                } else if this.panel != Some(Panel::Devices) {
+                    this.toggle(Panel::Devices, cx)
+                }
             }))
     }
     fn like_button(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
