@@ -6,8 +6,8 @@ impl Music {
         row()
             .h(px(62.))
             .flex_shrink_0()
-            .px(px(17.))
-            .gap_2()
+            .px(px(if self.width < 520. { 9. } else { 17. }))
+            .gap(px(if self.width < 520. { 4. } else { 8. }))
             .child(
                 row()
                     .gap_2()
@@ -33,6 +33,7 @@ impl Music {
                         p.ink
                     },
                 )
+                .tooltip(Command::Back.hint(cx))
                 .on_click(cx.listener(|this, _, _, cx| this.back(false, cx))),
             )
             .child(
@@ -45,6 +46,7 @@ impl Music {
                         p.ink
                     },
                 )
+                .tooltip(Command::Forward.hint(cx))
                 .on_click(cx.listener(|this, _, _, cx| this.back(true, cx))),
             )
             .child(
@@ -94,7 +96,7 @@ impl Music {
                         }
                     })),
             )
-            .child(div().flex_grow(1.))
+            .child(div().ml(auto()))
             .when(self.width > 600., |v| {
                 v.child(
                     row()
@@ -122,16 +124,20 @@ impl Music {
             })
             .child(
                 icon_button("gear", "settings", p.sub)
+                    .tooltip(Command::Settings.hint(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.go(Page::Settings, cx))),
             )
             .child(
-                icon_button("exit", "close", p.sub).on_click(|_, window, _| window.remove_window()),
+                icon_button("exit", "close", p.sub)
+                    .tooltip(Command::Quit.hint(cx))
+                    .on_click(|_, window, _| window.remove_window()),
             )
     }
 
     fn nav(
         &self,
         page: Page,
+        command: Command,
         glyph: &'static str,
         wide: bool,
         p: Palette,
@@ -141,6 +147,7 @@ impl Music {
         let color = if active { p.accent } else { p.sub };
         row()
             .id(page.label())
+            .tooltip(command.hint(cx))
             .gap_3()
             .px(px(12.))
             .rounded(px(8.))
@@ -172,13 +179,13 @@ impl Music {
             .bg(p.panel)
             .rounded(px(11.))
             .gap(px(3.));
-        for (page, glyph) in [
-            (Page::Home, "home"),
-            (Page::Discover, "compass"),
-            (Page::Liked, "heart"),
-            (Page::Recent, "history"),
+        for (page, command, glyph) in [
+            (Page::Home, Command::Home, "home"),
+            (Page::Discover, Command::Discover, "compass"),
+            (Page::Liked, Command::Liked, "heart"),
+            (Page::Recent, Command::Recent, "history"),
         ] {
-            nav = nav.child(self.nav(page, glyph, wide, p, cx))
+            nav = nav.child(self.nav(page, command, glyph, wide, p, cx))
         }
         nav = nav.child(div().mx_2().my_2().h(px(1.)).bg(p.rule)).child(
             row()
@@ -188,21 +195,21 @@ impl Music {
                 .flex_shrink_0()
                 .when(wide, |v| v.child(bold("Your library", 13., p.faint).ml_2()))
                 .child(
-                    icon_button("collapse", "sidebar", p.faint).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    icon_button("collapse", "sidebar", p.faint)
+                        .tooltip(Command::Library.hint(cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.prefs.sidebar = !this.prefs.sidebar;
                             this.save();
                             cx.notify()
-                        },
-                    )),
+                        })),
                 ),
         );
-        for (page, glyph) in [
-            (Page::Albums, "album"),
-            (Page::Artists, "artist"),
-            (Page::Playlists, "playlist"),
+        for (page, command, glyph) in [
+            (Page::Albums, Command::Albums, "album"),
+            (Page::Artists, Command::Artists, "artist"),
+            (Page::Playlists, Command::Playlists, "playlist"),
         ] {
-            nav = nav.child(self.nav(page, glyph, wide, p, cx))
+            nav = nav.child(self.nav(page, command, glyph, wide, p, cx))
         }
         nav.child(
             col()
@@ -311,25 +318,13 @@ impl Music {
             .px(px(26.))
             .pt(px(20.))
             .pb(px(28.));
-        if resume.is_none() && self.mode == Mode::Normal {
-            body = body.child(self.start_view(width, p, cx));
-        } else {
-            let info = resume.as_ref().map_or_else(
-                || "Connect your Spotify library".to_string(),
-                |item| item.title.clone(),
-            );
-            let description = resume.as_ref().map_or_else(
-                || "Sign in to browse music or use the Spotify desktop player.".to_string(),
-                |item| {
-                    if item.album.is_empty() {
-                        item.artist.clone()
-                    } else {
-                        format!("{}  ·  {}", item.artist, item.album)
-                    }
-                },
-            );
+        if let Some(item) = resume {
+            let description = if item.album.is_empty() {
+                item.artist.clone()
+            } else {
+                format!("{}  ·  {}", item.artist, item.album)
+            };
             let playing = self.player.playing;
-            let active = resume.is_some();
             body = body.child(
                 row()
                     .w_full()
@@ -343,30 +338,22 @@ impl Music {
                         linear_color_stop(p.raised, 1.),
                     ))
                     .when(width > 570., |v| {
-                        v.child(if let Some(item) = &resume {
-                            self.art.view(&item.image, 139., p)
-                        } else {
-                            center()
-                                .size(px(139.))
-                                .rounded(px(14.))
-                                .bg(p.accent.opacity(0.13))
-                                .child(icon("wave", 75., p.accent))
-                        })
+                        v.child(self.art.view(&item.image, 139., p))
                     })
                     .child(
                         col()
                             .flex_1()
                             .gap(px(3.))
                             .child(row().gap_2().child(icon("wave", 14., p.accent)).child(bold(
-                                if active {
-                                    "Continue listening"
-                                } else {
-                                    "Welcome"
-                                },
+                                "Continue listening",
                                 13.,
                                 p.accent,
                             )))
-                            .child(bold(info, if width > 710. { 32. } else { 23. }, p.ink))
+                            .child(bold(
+                                item.title.clone(),
+                                if width > 710. { 32. } else { 23. },
+                                p.ink,
+                            ))
                             .child(label(description, 14., p.sub))
                             .child(
                                 row()
@@ -381,46 +368,36 @@ impl Music {
                                             .rounded_full()
                                             .bg(p.accent)
                                             .cursor_pointer()
-                                            .when(active, |v| {
-                                                v.child(icon(
-                                                    if playing { "pause" } else { "play" },
-                                                    14.,
-                                                    p.contrast,
-                                                ))
-                                            })
+                                            .child(icon(
+                                                if playing { "pause" } else { "play" },
+                                                14.,
+                                                p.contrast,
+                                            ))
                                             .child(bold(
-                                                if active {
-                                                    if playing { "Pause" } else { "Play" }
-                                                } else {
-                                                    "Connect Spotify"
-                                                },
+                                                if playing { "Pause" } else { "Play" },
                                                 13.,
                                                 p.contrast,
                                             ))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(item) = &resume {
-                                                    if this.player.same(item) {
-                                                        this.control(Control::Toggle, cx)
-                                                    } else {
-                                                        this.open(item.clone(), cx)
-                                                    }
+                                                if this.player.same(&item) {
+                                                    this.control(Control::Toggle, cx)
                                                 } else {
-                                                    this.go(Page::Settings, cx)
+                                                    this.open(item.clone(), cx)
                                                 }
                                             })),
                                     )
-                                    .when(active, |v| {
-                                        v.child(
-                                            icon_button("resume-queue", "queue", p.ink).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.toggle(Panel::Queue, cx)
-                                                }),
-                                            ),
-                                        )
-                                    }),
+                                    .child(
+                                        icon_button("resume-queue", "queue", p.ink)
+                                            .tooltip(Command::Queue.hint(cx))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle(Panel::Queue, cx)
+                                            })),
+                                    ),
                             ),
                     ),
             );
+        } else {
+            body = body.child(self.start_view(width, p, cx));
         }
         if self.can_edit() || !self.catalog.list(&Page::Liked).is_empty() {
             body = body.child(self.pinned(width, p, cx));

@@ -180,6 +180,10 @@ impl Music {
             self.start_search(cx);
         }
         self.input.focus_handle(cx).focus(window, cx);
+        if !commands && !self.query.is_empty() {
+            self.input
+                .update(cx, |input, cx| input.highlight(window, cx));
+        }
         cx.notify();
     }
     pub(super) fn start_search(&mut self, cx: &mut Context<Self>) {

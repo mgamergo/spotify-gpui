@@ -181,12 +181,14 @@ impl Music {
                             p.faint
                         },
                     )
+                    .tooltip(Command::Shuffle.hint(cx))
                     .when(!self.player.permits(&Control::Shuffle), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Shuffle, cx))),
                 )
             })
             .child(
                 icon_button("prev", "prev", p.ink)
+                    .tooltip(Command::Previous.hint(cx))
                     .when(!self.player.permits(&Control::Previous), |v| {
                         v.opacity(0.35)
                     })
@@ -205,11 +207,13 @@ impl Music {
                         19.,
                         p.base,
                     ))
+                    .tooltip(Command::Toggle.hint(cx))
                     .when(!self.player.permits(&Control::Toggle), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Toggle, cx))),
             )
             .child(
                 icon_button("next", "next", p.ink)
+                    .tooltip(Command::Next.hint(cx))
                     .when(!self.player.permits(&Control::Next), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Next, cx))),
             )
@@ -227,6 +231,7 @@ impl Music {
                     .when(self.player.repeat == "track", |v| {
                         v.child(label("1", 10., p.accent).absolute().right_0().top_0())
                     })
+                    .tooltip(Command::Repeat.hint(cx))
                     .when(!self.player.permits(&Control::Repeat), |v| v.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Repeat, cx))),
                 )
@@ -274,6 +279,7 @@ impl Music {
             if liked { "liked" } else { "heart" },
             if liked { p.accent } else { p.sub },
         )
+        .tooltip(Command::Like.hint(cx))
         .on_click(cx.listener(|this, _, _, cx| {
             if let Some(item) = this.player.item.clone() {
                 this.like(item, cx)
@@ -339,6 +345,7 @@ impl Music {
                                 },
                                 p.sub,
                             )
+                            .tooltip(Command::Mute.hint(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.mute(cx))),
                         )
                         .child(self.slider(
@@ -350,6 +357,7 @@ impl Music {
                     })
                     .child(
                         icon_button("mini", "mini", p.sub)
+                            .tooltip(Command::Mini.hint(cx))
                             .on_click(cx.listener(|this, _, window, cx| this.mini(window, cx))),
                     ),
             )
@@ -370,6 +378,15 @@ impl Music {
             } else {
                 p.sub
             },
+        )
+        .tooltip(
+            match panel {
+                Panel::Queue => Command::Queue,
+                Panel::Lyrics => Command::Lyrics,
+                Panel::Devices => Command::Devices,
+                Panel::NowPlaying => Command::NowPlaying,
+            }
+            .hint(cx),
         )
         .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
     }
@@ -404,12 +421,15 @@ impl Music {
                                 v.child(self.like_button(p, cx))
                             })
                             .child(
-                                icon_button("expand", "expand", p.sub).on_click(
-                                    cx.listener(|this, _, window, cx| this.mini(window, cx)),
-                                ),
+                                icon_button("expand", "expand", p.sub)
+                                    .tooltip(Command::Mini.hint(cx))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.mini(window, cx)),
+                                    ),
                             )
                             .child(
                                 icon_button("mini-close", "close", p.sub)
+                                    .tooltip(Command::Quit.hint(cx))
                                     .on_click(|_, window, _| window.remove_window()),
                             ),
                     )

@@ -308,6 +308,9 @@ impl TextInput {
         self.scroll = px(0.);
         cx.notify()
     }
+    pub fn highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_all(&SelectAll, window, cx);
+    }
     pub fn focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }

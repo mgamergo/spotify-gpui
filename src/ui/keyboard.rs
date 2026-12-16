@@ -30,6 +30,17 @@ pub(super) enum Command {
     Albums,
     Playlists,
     Recent,
+    Artists,
+    Discover,
+    Account,
+    Appearance,
+    Shortcuts,
+    Diagnostics,
+    Refresh,
+    LoadMore,
+    PlayList,
+    ShuffleOnce,
+    ClearQueue,
     Devices,
     Lyrics,
     NowPlaying,
@@ -79,6 +90,17 @@ pub(super) const COMMANDS: &[(Command, &str, &str)] = &[
     (Albums, "Albums", "alt-3"),
     (Playlists, "Playlists", "alt-4"),
     (Recent, "Recently played", "alt-5"),
+    (Artists, "Artists", "alt-6"),
+    (Discover, "Discover new albums", "alt-7"),
+    (Account, "Account settings", ""),
+    (Appearance, "Appearance and themes", ""),
+    (Shortcuts, "Customize keyboard shortcuts", ""),
+    (Diagnostics, "Performance diagnostics", ""),
+    (Refresh, "Refresh current page", "f5"),
+    (LoadMore, "Load more tracks or collections", "ctrl-end"),
+    (PlayList, "Play current list", ""),
+    (ShuffleOnce, "Shuffle current list once", ""),
+    (ClearQueue, "Clear local queue", ""),
     (Devices, "Playback devices", "ctrl-d"),
     (Lyrics, "Show lyrics", "ctrl-y"),
     (NowPlaying, "Show now playing", ""),
@@ -97,7 +119,56 @@ pub(super) const COMMANDS: &[(Command, &str, &str)] = &[
     (Quit, "Close window", "ctrl-w"),
 ];
 
+struct ShortcutHint {
+    command: Command,
+    keys: String,
+    palette: style::Palette,
+}
+
+impl Render for ShortcutHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        row()
+            .gap_3()
+            .rounded(px(8.))
+            .px_3()
+            .py_2()
+            .shadow_md()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.rule)
+            .child(bold(self.command.title(), 13., p.ink))
+            .when(!self.keys.is_empty(), |v| {
+                v.child(label(self.keys.clone(), 12., p.accent))
+            })
+    }
+}
+
 impl Command {
+    pub fn hint(self, cx: &Context<Music>) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+        let music = cx.entity().downgrade();
+        move |_, cx| {
+            let mut theme = Theme::default();
+            let mut keys = String::new();
+            if let Some(view) = music.upgrade() {
+                let prefs = &view.read(cx).prefs;
+                theme = prefs.theme;
+                keys = self
+                    .keys(prefs)
+                    .split_whitespace()
+                    .map(pretty)
+                    .collect::<Vec<_>>()
+                    .join("  /  ");
+            }
+            cx.new(|_| ShortcutHint {
+                command: self,
+                keys,
+                palette: theme.colors(),
+            })
+            .into()
+        }
+    }
+
     fn id(self) -> String {
         format!("{self:?}")
     }
@@ -286,6 +357,12 @@ impl Music {
                     | Liked
                     | Recent
                     | Playlists
+                    | Artists
+                    | Discover
+                    | Account
+                    | Appearance
+                    | Shortcuts
+                    | Diagnostics
             )
         {
             self.mini(window, cx);
@@ -353,6 +430,32 @@ impl Music {
             Albums => self.go(Page::Albums, cx),
             Playlists => self.go(Page::Playlists, cx),
             Recent => self.go(Page::Recent, cx),
+            Artists => self.go(Page::Artists, cx),
+            Discover => self.go(Page::Discover, cx),
+            Account | Appearance | Shortcuts | Diagnostics => {
+                self.settings_tab = match cmd {
+                    Appearance => 1,
+                    Shortcuts => 2,
+                    Diagnostics => 3,
+                    _ => 0,
+                };
+                self.go(Page::Settings, cx)
+            }
+            Refresh => {
+                if self.page == Page::Home || self.page == Page::Settings {
+                    if self.connection.profile.is_some() {
+                        self.refresh();
+                    }
+                } else if self.page == Page::Search {
+                    self.start_search(cx);
+                } else {
+                    self.request(self.page.clone(), false, true);
+                }
+            }
+            LoadMore => self.request(self.page.clone(), true, false),
+            PlayList => self.play_list(false, cx),
+            ShuffleOnce => self.play_list(true, cx),
+            ClearQueue => self.clear_queue(cx),
             Devices => self.toggle(Panel::Devices, cx),
             Lyrics => self.toggle(Panel::Lyrics, cx),
             NowPlaying => self.toggle(Panel::NowPlaying, cx),
