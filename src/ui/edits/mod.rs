@@ -66,6 +66,10 @@ impl Music {
         if ordered {
             self.connection.writing = true;
         }
+        // A transfer response may arrive after a different chooser has opened.
+        if matches!(edit, Edit::Transfer(_)) {
+            self.close_panel();
+        }
         self.connection.send(Job::Edit(edit));
         self.notice("Sending to Spotify…", cx)
     }
@@ -139,9 +143,6 @@ impl Music {
             }
             Edit::Transfer(_) => {
                 self.notice("Transfer requested. Waiting for Spotify.", cx);
-                if self.panel == Some(Panel::Devices) && self.connection.requested.is_none() {
-                    self.close_panel();
-                }
             }
             Edit::Enqueue { .. } => {
                 self.connection.send(Job::Queue);
