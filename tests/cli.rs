@@ -15,7 +15,7 @@ fn no_implicit_login_or_network_on_first_launch() {
     let result = offline(&["connect"]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("SPOTIFY_CLIENT_ID"));
-    let result = offline(&[]);
+    let result = offline(&["status"]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("No desktop session bus"));
 }

@@ -1,7 +1,10 @@
-//! Phase 0. Report only transport state and costs. No listening history or device names.
+mod catalog;
 mod connect;
+mod demo;
 mod desktop;
 mod metrics;
+mod player;
+mod ui;
 
 use anyhow::{Result, bail, ensure};
 use desktop::{Operation, Spotify};
@@ -10,13 +13,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "spotify-gpui [status | watch SECONDS | play | pause | next | previous | seek SECONDS | connect]
-  status (default) and watch are passive. Controls target the running Spotify desktop app.
+const USAGE: &str = "spotify-gpui [ui | --demo | --benchmark | status | watch SECONDS | play | pause | next | previous | seek SECONDS | connect]
+  ui (default) opens the native client. status and watch are passive. Controls target the running Spotify desktop app.
   seek uses absolute whole seconds. connect opens Spotify authorization for a read-only check.";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let command = args.first().map(String::as_str).unwrap_or("status");
+    let command = args.first().map(String::as_str).unwrap_or("ui");
+    if args.len() <= 1 && matches!(command, "ui" | "--demo" | "--benchmark") {
+        let mode = match command {
+            "--demo" => ui::Mode::Demo,
+            "--benchmark" => ui::Mode::Benchmark,
+            _ => ui::Mode::Normal,
+        };
+        ui::run(mode);
+        return Ok(());
+    }
     if matches!(command, "-h" | "--help") {
         println!("{USAGE}");
         return Ok(());

@@ -1,0 +1,67 @@
+use crate::catalog::Media;
+use std::time::Instant;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    #[default]
+    Offline,
+    Desktop,
+    Connect,
+    Demo,
+}
+
+#[derive(Clone, Debug)]
+pub struct Playback {
+    pub backend: Backend,
+    pub item: Option<Media>,
+    pub playing: bool,
+    pub progress: u64,
+    pub observed: Instant,
+    pub volume: Option<u8>,
+    pub shuffle: bool,
+    pub repeat: String,
+    pub device: String,
+}
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            backend: Backend::Offline,
+            item: None,
+            playing: false,
+            progress: 0,
+            observed: Instant::now(),
+            volume: None,
+            shuffle: false,
+            repeat: "off".into(),
+            device: String::new(),
+        }
+    }
+}
+impl Playback {
+    pub fn position(&self) -> u64 {
+        let elapsed = if self.playing {
+            self.observed.elapsed().as_millis() as u64
+        } else {
+            0
+        };
+        self.progress.saturating_add(elapsed).min(self.duration())
+    }
+    pub fn duration(&self) -> u64 {
+        self.item.as_ref().map_or(0, |i| i.duration)
+    }
+    pub fn same(&self, item: &Media) -> bool {
+        self.item.as_ref().is_some_and(|i| i.uri == item.uri)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Control {
+    Play(Media),
+    Toggle,
+    Next,
+    Previous,
+    Seek(u64),
+    Volume(u8),
+    Shuffle,
+    Repeat,
+}
