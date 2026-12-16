@@ -1,7 +1,85 @@
 use super::settings::paragraph;
 use super::*;
+use crate::audio;
 
 impl Music {
+    pub(super) fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        if self.connection.online {
+            self.connection.send(Job::Poll);
+            self.connection.send(Job::Devices);
+        }
+        self.check_output(None, cx);
+    }
+
+    fn check_output(&mut self, route: Option<audio::Route>, cx: &mut Context<Self>) {
+        if self.mode != Mode::Normal || self.connection.output_busy {
+            return;
+        }
+        self.connection.output_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match route {
+                        Some(route) => audio::use_default(route),
+                        None => audio::inspect(),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.connection.output_busy = false;
+                this.connection.output = Some(result.map_err(|e| e.to_string()));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn output_view(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut view = col()
+            .flex_shrink_0()
+            .gap_2()
+            .pb_3()
+            .border_b_1()
+            .border_color(p.rule)
+            .child(bold("Linux default output", 14., p.ink));
+        if self.connection.output_busy {
+            return view.child(paragraph("Checking audio…", p));
+        }
+        let output = match &self.connection.output {
+            Some(Ok(output)) => output,
+            Some(Err(error)) => return view.child(paragraph(error.clone(), p)),
+            None => return view,
+        };
+        view = view.child(paragraph(output.default.clone(), p).text_color(p.accent));
+        if let Some(current) = &output.spotify {
+            if let Some(route) = output.mismatch() {
+                view = view
+                    .child(paragraph(format!("Spotify desktop is using {current}."), p))
+                    .child(
+                        button("follow-output", "Use Linux default", p, true).on_click(
+                            cx.listener(move |this, _, _, cx| this.check_output(Some(route), cx)),
+                        ),
+                    );
+            } else {
+                view = view.child(paragraph("Spotify desktop uses this output.", p));
+            }
+        } else {
+            view = view.child(paragraph(
+                "No Spotify desktop audio detected. Check the active player or browser.",
+                p,
+            ));
+            if self.connection.desktop.is_none() {
+                view = view.child(
+                    button("devices-open-desktop", "Open Spotify desktop", p, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.launch_desktop(None, cx))),
+                );
+            }
+        }
+        view
+    }
+
     pub(super) fn panel_view(
         &self,
         panel: Panel,
@@ -167,8 +245,14 @@ impl Music {
                 }
             }
             Panel::Devices => {
+                if self.mode == Mode::Normal {
+                    body = body.child(self.output_view(p, cx)).child(bold(
+                        "Spotify Connect",
+                        14.,
+                        p.ink,
+                    ));
+                }
                 if self.connection.online {
-                    body = body.child(paragraph("Select a device to transfer playback.", p));
                     for (n, device) in self.connection.devices.iter().enumerate() {
                         let id = device.id.clone();
                         let color = if device.active {
@@ -213,13 +297,12 @@ impl Music {
                         );
                     }
                     if self.connection.devices.is_empty() {
-                        body = body.child(paragraph("Open Spotify on a device, then refresh.", p));
+                        let message = match &self.connection.connect {
+                            Some(player) => format!("Active player · {}", player.device),
+                            None => "Open Spotify on a device, then refresh.".into(),
+                        };
+                        body = body.child(paragraph(message, p));
                     }
-                    body = body.child(
-                        button("device-refresh", "Refresh devices", p, false).on_click(
-                            cx.listener(|this, _, _, _| this.connection.send(Job::Devices)),
-                        ),
-                    );
                 } else if self.mode == Mode::Normal {
                     body = body
                         .child(paragraph(
@@ -236,6 +319,12 @@ impl Music {
                         );
                 } else {
                     body = body.child(paragraph("Device transfers are disabled in the demo.", p));
+                }
+                if self.mode == Mode::Normal {
+                    body = body.child(
+                        button("device-refresh", "Refresh devices", p, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_devices(cx))),
+                    );
                 }
             }
             Panel::Lyrics => unreachable!(),

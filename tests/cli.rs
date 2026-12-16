@@ -21,9 +21,25 @@ fn no_implicit_login_or_network_on_first_launch() {
 }
 
 #[test]
+fn audio_diagnostics_still_report_desktop_state_without_linux_audio_tools() {
+    let output = Command::new(env!("CARGO_BIN_EXE_spotify-gpui"))
+        .arg("audio-status")
+        .env("PATH", "")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("linux_output_unavailable="));
+    assert!(report.contains("spotify_desktop=false"));
+    assert!(report.contains("connect=saved_session_unavailable"));
+}
+
+#[test]
 fn invalid_arguments_cannot_start_playback() {
     for args in [
         ["play", "extra"],
+        ["audio-status", "extra"],
         ["watch", "3601"],
         ["watch", "0"],
         ["seek", "-1"],

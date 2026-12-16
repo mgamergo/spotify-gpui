@@ -14,6 +14,8 @@ pub(super) struct Connection {
     pub desktop: Option<Playback>,
     pub connect: Option<Playback>,
     pub devices: Vec<Device>,
+    pub output: Option<Result<crate::audio::Output, String>>,
+    pub output_busy: bool,
     pub remote_queue: Vec<Media>,
     pub loading: HashSet<Page>,
     pub checked: HashMap<String, (Instant, bool)>,

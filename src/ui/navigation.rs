@@ -303,8 +303,8 @@ impl Music {
         if self.panel == Some(Panel::Queue) && self.connection.online {
             self.connection.send(Job::Queue);
         }
-        if self.panel == Some(Panel::Devices) && self.connection.online {
-            self.connection.send(Job::Devices);
+        if self.panel == Some(Panel::Devices) {
+            self.refresh_devices(cx);
         }
         cx.notify();
     }

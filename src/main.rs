@@ -1,4 +1,5 @@
 mod api;
+mod audio;
 mod catalog;
 mod connect;
 mod demo;
@@ -20,8 +21,9 @@ use std::{
 };
 
 const USAGE: &str = "spotify-gpui [--vulkan-icd PATH] [ui | --demo [grove|iris|ember|paper] | --benchmark]
-spotify-gpui [status | watch SECONDS | play | pause | next | previous | seek SECONDS | connect | --version]
+spotify-gpui [status | audio-status | watch SECONDS | play | pause | next | previous | seek SECONDS | connect | --version]
   ui (default) opens the native client. status and watch are passive. Controls target the running Spotify desktop app.
+  audio-status checks Linux outputs, Spotify desktop and saved Connect playback without starting or transferring music.
   --demo and --benchmark use a fictional offline library. --vulkan-icd selects one Vulkan driver for this window.
   seek uses absolute whole seconds. connect opens Spotify authorization for a read-only check.";
 
@@ -65,6 +67,9 @@ fn main() -> Result<()> {
     }
     if command == "connect" && args.len() == 1 {
         return connect::probe();
+    }
+    if command == "audio-status" && args.len() == 1 {
+        return audio_status();
     }
     let seconds = match command {
         "watch" | "seek" if args.len() == 2 => args[1].parse::<u64>()?,
@@ -112,6 +117,51 @@ fn main() -> Result<()> {
         metrics::Sample::capture(player.pid)?.report(&baseline)?;
     } else {
         metrics::Sample::capture(player.pid)?.memory();
+    }
+    Ok(())
+}
+
+fn audio_status() -> Result<()> {
+    use player::Control;
+    match audio::inspect() {
+        Ok(output) => {
+            println!("linux_default={:?}", output.default);
+            if let Some(current) = &output.spotify {
+                println!(
+                    "spotify_desktop_output={current:?} matches_default={}",
+                    output.mismatch().is_none()
+                );
+            } else {
+                println!("spotify_desktop_output=no_stream");
+            }
+        }
+        Err(error) => println!("linux_output_unavailable={error}"),
+    }
+    println!("spotify_desktop={}", Spotify::attach().is_ok());
+    let mut api = match api::SpotifyApi::restore() {
+        Ok(Some(api)) => api,
+        Ok(None) => {
+            println!("connect=no_saved_session");
+            return Ok(());
+        }
+        Err(_) => {
+            println!("connect=saved_session_unavailable");
+            return Ok(());
+        }
+    };
+    if let Some(state) = api.playback()? {
+        println!("connect_player={:?}", state.device);
+        println!(
+            "connect_type={:?} playing={} restricted={} next={} previous={} seek={}",
+            state.device_type,
+            state.playing,
+            state.restricted,
+            state.permits(&Control::Next),
+            state.permits(&Control::Previous),
+            state.permits(&Control::Seek(0)),
+        );
+    } else {
+        println!("connect=no_active_session");
     }
     Ok(())
 }
