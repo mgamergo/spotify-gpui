@@ -46,6 +46,10 @@ impl FakeSpotify {
         false
     }
     #[zbus(property)]
+    fn can_go_previous(&self) -> bool {
+        false
+    }
+    #[zbus(property)]
     fn volume(&self) -> f64 {
         0.56
     }
@@ -131,6 +135,17 @@ fn isolated_desktop() {
     let after = spotify.playback().unwrap();
     assert!(after.playing);
     assert_eq!(after.progress, 14050);
+    let different = Item {
+        uri: "spotify:track:0123456789012345678902".into(),
+        ..Default::default()
+    }
+    .into();
+    assert!(spotify.restart(&different).is_err());
+    assert_eq!(spotify.playback().unwrap().progress, 14050);
+    spotify
+        .restart(after.restart_target(&Control::Previous).unwrap())
+        .unwrap();
+    assert_eq!(spotify.playback().unwrap().progress, 0);
 
     let Launch::Primary(shell, actions) = Shell::launch() else {
         panic!("primary application not acquired")
@@ -212,6 +227,15 @@ fn isolated_desktop() {
     assert!(props.contains_key("Metadata"));
     assert!(!bool::try_from(&props["CanGoPrevious"]).unwrap());
     assert!(bool::try_from(&props["CanGoNext"]).unwrap());
+    bus.call_method(
+        Some(MPRIS),
+        PLAYER_PATH,
+        Some("org.mpris.MediaPlayer2.Player"),
+        "Previous",
+        &(),
+    )
+    .unwrap();
+    assert!(actions.try_recv().is_err());
     shell.update(&source, true, false);
     wait_for(|| !name_owned());
 }

@@ -344,6 +344,18 @@ impl SpotifyApi {
             .device_id
             .as_deref()
             .context("Refresh playback and choose a Spotify device")?;
+        let action = if let Some(expected) = previous.restart_target(action) {
+            let current = self.playback()?;
+            ensure!(
+                current.is_some_and(|state| state.device_id == previous.device_id
+                    && state.same(expected)
+                    && state.restart_target(action).is_some()),
+                "Playback changed. Try Previous again."
+            );
+            &Control::Seek(0)
+        } else {
+            action
+        };
         ensure!(previous.permits(action), "Playback action unavailable");
         let (method, path, body) = match action {
             Control::Play(item) => {
@@ -602,11 +614,15 @@ mod tests {
 
     type Requests = thread::JoinHandle<Vec<(String, String)>>;
 
-    fn fixture(status: &'static str, body: &'static str) -> (SpotifyApi, Requests) {
+    fn fixture(status: &'static str, body: &str) -> (SpotifyApi, Requests) {
         script(vec![(status, body)])
     }
 
-    fn script(replies: Vec<(&'static str, &'static str)>) -> (SpotifyApi, Requests) {
+    fn script(replies: Vec<(&'static str, &str)>) -> (SpotifyApi, Requests) {
+        let replies: Vec<_> = replies
+            .into_iter()
+            .map(|(status, body)| (status, body.to_owned()))
+            .collect();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1/", server.local_addr().unwrap());
         let worker = thread::spawn(move || {
@@ -1008,29 +1024,64 @@ mod tests {
         });
         let state = parse::playback(&data).unwrap();
         assert_eq!(state.device_type, "Computer");
-        let (mut api, worker) = fixture("204 No Content", "");
+        let (mut api, worker) = script(vec![("200 OK", &data.to_string()), ("204 No Content", "")]);
         assert!(!state.permits(&Control::Previous));
-        api.control(&state.previous_action().unwrap(), &state)
-            .unwrap();
+        assert!(state.accepts_input(&Control::Previous));
+        api.control(&Control::Previous, &state).unwrap();
         let sent = worker.join().unwrap();
+        assert!(sent[0].0.starts_with("GET /v1/me/player "));
         assert!(
-            sent[0]
+            sent[1]
                 .0
                 .starts_with("PUT /v1/me/player/seek?position_ms=1&device_id=laptop ")
         );
-        assert!(sent[0].1.is_empty());
+        assert!(sent[1].1.is_empty());
 
-        let previous = |data: &Value| parse::playback(data).unwrap().previous_action();
+        let previous = |data: &Value| {
+            parse::playback(data)
+                .unwrap()
+                .accepts_input(&Control::Previous)
+        };
         data["actions"]["disallows"]["seeking"] = json!(true);
-        assert!(previous(&data).is_none());
+        assert!(!previous(&data));
         data["actions"]["disallows"]["skipping_prev"] = json!(false);
-        assert!(matches!(previous(&data), Some(Control::Previous)));
+        assert!(previous(&data));
         data["device"]["is_restricted"] = json!(true);
-        assert!(previous(&data).is_none());
+        assert!(!previous(&data));
         data["device"]["is_restricted"] = json!(false);
         data["actions"]["disallows"] = json!({"skipping_prev":true});
         data["item"] = Value::Null;
-        assert!(previous(&data).is_none());
+        assert!(!previous(&data));
+    }
+
+    #[test]
+    fn restart_does_not_seek_after_a_change_of_track_device_or_permission() {
+        let original = json!({
+            "device":{"id":"laptop"},
+            "item":{"uri":"spotify:track:0123456789012345678901","name":"First","duration_ms":120000},
+            "actions":{"disallows":{"skipping_prev":true,"seeking":false}}
+        });
+        let displayed = parse::playback(&original).unwrap();
+        for (key, replacement) in [
+            ("/device/id", json!("phone")),
+            ("/item/uri", json!("spotify:track:0123456789012345678902")),
+            ("/actions/disallows/skipping_prev", json!(false)),
+            ("/actions/disallows/seeking", json!(true)),
+            ("/item", Value::Null),
+            ("", Value::Null),
+        ] {
+            let mut fresh = original.clone();
+            *fresh.pointer_mut(key).unwrap() = replacement;
+            let (mut api, worker) = fixture("200 OK", &fresh.to_string());
+            let result = api.control(&Control::Previous, &displayed);
+            assert!(
+                result.unwrap_err().to_string().contains("Playback changed"),
+                "{key}"
+            );
+            let sent = worker.join().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].0.starts_with("GET /v1/me/player "));
+        }
     }
 
     #[test]

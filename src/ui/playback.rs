@@ -10,13 +10,7 @@ impl Music {
             );
             return;
         }
-        if matches!(action, Control::Previous)
-            && let Some(Control::Seek(start)) = self.player.previous_action()
-        {
-            action = Control::Seek(start);
-            self.notice("No previous track available. Restarting this track.", cx);
-        }
-        if self.player.backend != Backend::Offline && !self.player.permits(&action) {
+        if self.player.backend != Backend::Offline && !self.player.accepts_input(&action) {
             if self.player.backend == Backend::Connect {
                 self.connection.send(Job::Poll);
             }
@@ -69,7 +63,7 @@ impl Music {
                     return;
                 }
                 if let Some(runtime) = &self.connection.runtime {
-                    runtime.desktop(action.clone());
+                    runtime.desktop(action.clone(), &self.player);
                 }
             }
             Backend::Demo => {

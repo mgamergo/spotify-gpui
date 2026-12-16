@@ -45,11 +45,12 @@ pub enum Event {
     Queue(Result<Vec<Media>>),
     Connect(Result<Option<Playback>>),
     Desktop(Option<Playback>),
+    Restarted,
     Error(String),
 }
 
 enum DesktopRequest {
-    Command(Control),
+    Command(Control, Option<Media>),
     Refresh(Update),
     Stop,
 }
@@ -94,8 +95,9 @@ impl Runtime {
     pub fn send(&self, job: Job) {
         let _ = self.web.send(job);
     }
-    pub fn desktop(&self, action: Control) {
-        let _ = self.desktop.send(DesktopRequest::Command(action));
+    pub fn desktop(&self, action: Control, displayed: &Playback) {
+        let restart = displayed.restart_target(&action).cloned();
+        let _ = self.desktop.send(DesktopRequest::Command(action, restart));
     }
     pub fn sign_in(&mut self, id: Option<String>) {
         self.cancel();
@@ -123,7 +125,7 @@ fn desktop_worker(rx: mpsc::Receiver<DesktopRequest>, tx: Sender<Event>) {
     let mut delay = Duration::ZERO;
     loop {
         let action = match rx.recv_timeout(delay) {
-            Ok(DesktopRequest::Command(action)) => Some(action),
+            Ok(DesktopRequest::Command(action, restart)) => Some((action, restart)),
             Ok(DesktopRequest::Stop) => break,
             Ok(DesktopRequest::Refresh(update)) => {
                 if update == Update::Owner {
@@ -139,15 +141,23 @@ fn desktop_worker(rx: mpsc::Receiver<DesktopRequest>, tx: Sender<Event>) {
         if desktop.is_none() {
             desktop = Spotify::attach().ok();
         }
-        if let Some(action) = action {
+        if let Some((action, restart)) = action {
             let result = desktop
                 .as_ref()
                 .context("Open Spotify desktop first")
-                .and_then(|d| d.command(&action));
-            if result.is_err() {
-                let _ = tx.send_blocking(Event::Error(
-                    "Spotify desktop could not apply that command".into(),
-                ));
+                .and_then(|d| match &restart {
+                    Some(track) => d.restart(track),
+                    None => d.command(&action),
+                });
+            if let Err(error) = result {
+                let message = if restart.is_some() {
+                    error.to_string()
+                } else {
+                    "Spotify desktop could not apply that command".into()
+                };
+                let _ = tx.send_blocking(Event::Error(message));
+            } else if restart.is_some() {
+                let _ = tx.send_blocking(Event::Restarted);
             }
             delay = Duration::from_millis(160);
             continue;
@@ -263,7 +273,11 @@ fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
                     Job::Command(action, previous) => match service.control(&action, &previous) {
                         Ok(()) => {
                             next_poll = Instant::now() + Duration::from_millis(350);
-                            continue;
+                            if previous.restart_target(&action).is_some() {
+                                Event::Restarted
+                            } else {
+                                continue;
+                            }
                         }
                         Err(err) => Event::Error(err.to_string()),
                     },

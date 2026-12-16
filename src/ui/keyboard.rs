@@ -153,11 +153,11 @@ impl Command {
             let mut title = self.title();
             if let Some(view) = music.upgrade() {
                 let view = view.read(cx);
-                if self == Previous {
-                    title = match view.player.previous_action() {
-                        Some(Control::Seek(_)) => "Restart track",
-                        None => "Previous unavailable",
-                        _ => title,
+                if self == Previous && !view.player.permits(&Control::Previous) {
+                    title = if view.player.restart_target(&Control::Previous).is_some() {
+                        "Restart track"
+                    } else {
+                        "Previous unavailable"
                     };
                 }
                 let prefs = &view.prefs;

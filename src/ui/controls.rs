@@ -189,7 +189,9 @@ impl Music {
             .child(
                 icon_button("prev", "prev", p.ink)
                     .tooltip(Command::Previous.hint(cx))
-                    .when(self.player.previous_action().is_none(), |v| v.opacity(0.35))
+                    .when(!self.player.accepts_input(&Control::Previous), |v| {
+                        v.opacity(0.35)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.control(Control::Previous, cx))),
             )
             .child(

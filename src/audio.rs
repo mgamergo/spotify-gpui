@@ -2,7 +2,7 @@
 //! sound outputs are separate, even when their display names happen to match.
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::{thread, time::Duration};
+use std::{env, ffi::OsString, path::PathBuf, thread, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Route {
@@ -58,8 +58,16 @@ const UNAVAILABLE: &str =
     "Check your output in Linux sound settings. The pactl audio tool is unavailable.";
 
 fn pactl(args: &[&str]) -> Result<Vec<u8>> {
+    // The user's default PulseAudio server can be on another computer.
+    let runtime = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .context("Local audio unavailable. Check Linux sound settings.")?;
+    let mut server = OsString::from("unix:");
+    server.push(runtime.join("pulse/native"));
     let result = crate::launch::external("timeout")
-        .args(["-k", "1", "2", "pactl"])
+        .args(["-k", "1", "2", "pactl", "--server"])
+        .arg(server)
         .args(args)
         .output()
         .context(UNAVAILABLE)?;

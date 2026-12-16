@@ -46,6 +46,10 @@ fn metadata(data: &PropMap) -> Option<Media> {
 
 impl Spotify {
     pub fn playback(&self) -> Result<Playback> {
+        self.read_player().map(|(player, _)| player)
+    }
+
+    fn read_player(&self) -> Result<(Playback, PropMap)> {
         let proxy = self.proxy();
         let props = proxy.get_all(PLAYER).unwrap_or_default();
         let status = match prop_cast::<String>(&props, "PlaybackStatus") {
@@ -67,8 +71,13 @@ impl Spotify {
             .cloned()
             .or_else(|| proxy.get(PLAYER, "LoopStatus").ok());
         let mut disallowed = Vec::new();
+        let can_seek = prop_cast::<bool>(&props, "CanSeek")
+            .copied()
+            .or_else(|| proxy.get(PLAYER, "CanSeek").ok());
+        if can_seek != Some(true) {
+            disallowed.push("seeking".into());
+        }
         for (key, action) in [
-            ("CanSeek", "seeking"),
             ("CanPause", "pausing"),
             ("CanPlay", "resuming"),
             ("CanGoNext", "skipping_next"),
@@ -92,7 +101,7 @@ impl Spotify {
             Some("Track") => "track",
             _ => "off",
         };
-        Ok(Playback {
+        let player = Playback {
             backend: Backend::Desktop,
             device: "Spotify desktop".into(),
             device_type: "Computer".into(),
@@ -106,7 +115,33 @@ impl Spotify {
             repeat: repeat.into(),
             restricted: prop_cast::<bool>(&props, "CanControl") == Some(&false),
             disallowed,
-        })
+        };
+        Ok((player, meta))
+    }
+
+    pub fn restart(&self, expected: &Media) -> Result<()> {
+        let (player, meta) = self.read_player()?;
+        ensure!(
+            player.same(expected) && player.restart_target(&Control::Previous).is_some(),
+            "Playback changed. Try Previous again."
+        );
+        // MPRIS ignores a position request if this exact track has ended.
+        let id = meta
+            .get("mpris:trackid")
+            .and_then(|id| id.0.as_str())
+            .context("No current track")?;
+        self.set_position(id, 0)
+    }
+
+    fn set_position(&self, id: &str, micros: u64) -> Result<()> {
+        let path = Path::new(id)
+            .map_err(|_| anyhow::anyhow!("Spotify did not supply a seekable track"))?;
+        self.proxy().method_call::<(), _, _, _>(
+            PLAYER,
+            "SetPosition",
+            (path, i64::try_from(micros)?),
+        )?;
+        Ok(())
     }
 
     pub fn command(&self, action: &Control) -> Result<()> {
@@ -132,13 +167,7 @@ impl Spotify {
                     "Choose a position within this track"
                 );
                 let id = before.track.as_deref().context("No current track")?;
-                let path = Path::new(id)
-                    .map_err(|_| anyhow::anyhow!("Spotify did not supply a seekable track"))?;
-                proxy.method_call::<(), _, _, _>(
-                    PLAYER,
-                    "SetPosition",
-                    (path, i64::try_from(micros)?),
-                )?;
+                self.set_position(id, micros)?;
             }
             Control::Volume(n) => proxy.set(PLAYER, "Volume", f64::from(*n) / 100.)?,
             Control::Shuffle => {

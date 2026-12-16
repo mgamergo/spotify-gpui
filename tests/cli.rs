@@ -36,6 +36,21 @@ fn audio_diagnostics_still_report_desktop_state_without_linux_audio_tools() {
 }
 
 #[test]
+fn audio_diagnostics_cannot_fall_back_to_a_configured_server() {
+    let output = Command::new(env!("CARGO_BIN_EXE_spotify-gpui"))
+        .arg("audio-status")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env("PULSE_SERVER", "unix:/dev/null")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("linux_output_unavailable=Local audio unavailable"));
+    assert!(!report.contains("spotify_desktop_output="));
+}
+
+#[test]
 fn invalid_arguments_cannot_start_playback() {
     for args in [
         ["play", "extra"],

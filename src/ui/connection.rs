@@ -531,6 +531,9 @@ impl Music {
                     }
                 }
             },
+            Event::Restarted => {
+                self.notice("Spotify can’t skip back here. Restarting this track.", cx)
+            }
             Event::Error(e) => {
                 self.notice(e, cx);
                 self.connection.send(Job::Poll);

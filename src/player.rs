@@ -66,16 +66,20 @@ impl Playback {
         self.allows(required)
     }
 
-    /// In the controller, Previous can restart a seekable first track. Keep
-    /// MPRIS CanGoPrevious specific to an actual track change.
-    pub fn previous_action(&self) -> Option<Control> {
-        if self.permits(&Control::Previous) {
-            Some(Control::Previous)
-        } else if self.duration() > 1 && self.permits(&Control::Seek(0)) {
-            Some(Control::Seek(0))
-        } else {
-            None
+    /// Keep the displayed track attached to a possible restart. The worker
+    /// rechecks its identity and permissions before it can turn Previous into a seek.
+    pub fn restart_target(&self, action: &Control) -> Option<&Media> {
+        if !matches!(action, Control::Previous)
+            || self.permits(action)
+            || !self.permits(&Control::Seek(0))
+        {
+            return None;
         }
+        self.item.as_ref().filter(|item| item.duration > 1)
+    }
+
+    pub fn accepts_input(&self, action: &Control) -> bool {
+        self.permits(action) || self.restart_target(action).is_some()
     }
     pub fn next_repeat(&self) -> &'static str {
         match self.repeat.as_str() {
