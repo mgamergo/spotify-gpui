@@ -16,6 +16,8 @@ pub(super) struct Connection {
     pub devices: Vec<Device>,
     pub remote_queue: Vec<Media>,
     pub loading: HashSet<Page>,
+    pub checked: HashMap<String, (Instant, bool)>,
+    checking: HashSet<String>,
     pub cursors: HashMap<Page, String>,
     pub totals: HashMap<Page, usize>,
     pub refreshed: HashMap<Page, Instant>,
@@ -62,12 +64,50 @@ impl Music {
             }
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                if this.update(cx, |this, cx| this.expire_cache(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         if self.prefs.keyring {
             self.connection.authenticating = true;
-            self.connection.send(Job::Restore);
+            if let Some(service) = &mut self.connection.runtime {
+                service.sign_in(None);
+            }
         }
     }
 
+    fn expire_cache(&mut self, cx: &mut Context<Self>) {
+        let expired = self.catalog.prune(crate::storage::timestamp());
+        if let Some(db) = &self.db {
+            db.prune();
+        }
+        self.connection
+            .checked
+            .retain(|_, (age, _)| age.elapsed().as_secs() < crate::storage::TTL);
+        if !expired.is_empty() {
+            for page in expired {
+                self.connection.refreshed.remove(&page);
+                self.connection.cursors.remove(&page);
+                self.connection.totals.remove(&page);
+            }
+            self.remote_results.clear();
+            self.update_rows();
+            if self.connection.online {
+                self.request(self.page.clone(), false, false);
+                if self.page == Page::Home {
+                    self.refresh();
+                }
+            }
+            cx.notify()
+        }
+    }
     pub(super) fn login(&mut self, cx: &mut Context<Self>) {
         if self.connection.authenticating {
             if let Some(service) = &mut self.connection.runtime {
@@ -78,10 +118,12 @@ impl Music {
         self.connection.error = None;
         let id = self.client_id.read(cx).value().trim().to_owned();
         if id.is_empty() && self.prefs.keyring {
-            self.connection.send(Job::Restore);
+            if let Some(service) = &mut self.connection.runtime {
+                service.sign_in(None);
+            }
         } else if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
             if let Some(service) = &mut self.connection.runtime {
-                service.sign_in(id);
+                service.sign_in(Some(id));
             }
         } else {
             self.connection.error =
@@ -101,6 +143,9 @@ impl Music {
             runtime.cancel();
         }
         self.connection.logging_out = true;
+        self.connection.online = false;
+        self.prefs.keyring = false;
+        self.prefs.account_tag = None;
         self.connection.send(Job::Logout);
         self.clear_library(cx);
         cx.notify()
@@ -112,6 +157,9 @@ impl Music {
         self.page = Page::Home;
         self.prefs.pins.clear();
         self.queue.clear();
+        self.debounce = None;
+        self.dialog = None;
+        self.lyrics = super::lyrics::Lyrics::default();
         self.rows.clear();
         self.history.clear();
         self.forward.clear();
@@ -128,6 +176,8 @@ impl Music {
         self.connection.totals.clear();
         self.connection.refreshed.clear();
         self.connection.loading.clear();
+        self.connection.checking.clear();
+        self.connection.checked.clear();
         self.connection.failures.clear();
         self.connection.remote_queue.clear();
         self.connection.devices.clear();
@@ -189,6 +239,40 @@ impl Music {
         self.connection.send(Job::Page(page, cursor, parent))
     }
 
+    pub(super) fn check_likes(&mut self) {
+        if !self.connection.online || self.connection.logging_out {
+            return;
+        }
+        let mut uris = vec![];
+        let recent = self.catalog.list(&Page::Recent);
+        let source = if self.page == Page::Home {
+            recent
+        } else {
+            &self.rows
+        };
+        for item in self.player.item.iter().chain(source.iter().take(40)) {
+            if item.kind != Kind::Track
+                || Kind::from_uri(&item.uri).is_none()
+                || self.catalog.liked(&item.uri)
+                || self
+                    .connection
+                    .checked
+                    .get(&item.uri)
+                    .is_some_and(|(age, _)| age.elapsed() < Duration::from_secs(180))
+            {
+                continue;
+            }
+            if self.connection.checking.insert(item.uri.clone()) {
+                uris.push(item.uri.clone());
+                if uris.len() == 40 {
+                    break;
+                }
+            }
+        }
+        if !uris.is_empty() {
+            self.connection.send(Job::Saved(uris));
+        }
+    }
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         if self.connection.logging_out && !matches!(event, Event::LoggedOut(_) | Event::Desktop(_))
         {
@@ -199,6 +283,17 @@ impl Music {
                 self.connection.authenticating = false;
                 match response {
                     Ok(profile) => {
+                        use sha2::{Digest, Sha256};
+                        let tag = format!("{:x}", Sha256::digest(profile.id.as_bytes()));
+                        if self
+                            .prefs
+                            .account_tag
+                            .as_ref()
+                            .is_some_and(|old| old != &tag)
+                        {
+                            self.clear_library(cx);
+                        }
+                        self.prefs.account_tag = Some(tag);
                         self.prefs.keyring = profile.saved;
                         self.connection.error=(!profile.saved).then(||"Connected for this session. Unlock the desktop keyring to remember sign-in.".into());
                         self.connection.profile = Some(profile);
@@ -239,7 +334,9 @@ impl Music {
                 }
             }
             Event::Page(page, append, result) => {
-                self.connection.loading.remove(&page);
+                if !self.connection.loading.remove(&page) {
+                    return;
+                }
                 match result {
                     Ok(batch) => {
                         self.connection
@@ -263,9 +360,23 @@ impl Music {
                             let _ = db.store_page(&page, &items);
                         }
                         self.catalog.insert(page.clone(), items);
+                        if page == Page::Liked {
+                            self.catalog.observe_likes(
+                                self.connection
+                                    .checked
+                                    .iter()
+                                    .filter(|(_, (age, _))| {
+                                        age.elapsed() < Duration::from_secs(180)
+                                    })
+                                    .map(|(uri, (_, flag))| (uri.clone(), *flag)),
+                            );
+                        }
                         self.continue_add(&page, cx);
                         if self.page == page || self.page == Page::Search {
                             self.update_rows();
+                        }
+                        if self.page == page || (self.page == Page::Home && page == Page::Recent) {
+                            self.check_likes();
                         }
                     }
                     Err(error) => {
@@ -292,25 +403,40 @@ impl Music {
                     Ok(items) => {
                         self.remote_results = items;
                         self.update_rows();
+                        self.check_likes();
                     }
                     Err(e) => self.notice(e.to_string(), cx),
                 }
             }
-            Event::Found(result) => match result {
-                Ok(item) => {
-                    if self.page == Page::Search
-                        && catalog::parse_link(&self.query).as_ref() == Some(&item.uri)
-                    {
-                        self.connection.searching = false;
+            Event::Found(uri, result) => {
+                if self.page != Page::Search
+                    || catalog::parse_link(&self.query).as_ref() != Some(&uri)
+                {
+                    return;
+                }
+                self.connection.searching = false;
+                match result {
+                    Ok(item) => {
                         self.remote_results = vec![item];
                         self.update_rows();
+                        self.check_likes();
                     }
+                    Err(e) => self.notice(e.to_string(), cx),
                 }
-                Err(e) => {
-                    self.connection.searching = false;
-                    self.notice(e.to_string(), cx)
+            }
+            Event::Saved(uris, result) => {
+                for uri in &uris {
+                    self.connection.checking.remove(uri);
                 }
-            },
+                if let Ok(flags) = result {
+                    for (uri, saved) in uris.iter().zip(&flags) {
+                        self.connection
+                            .checked
+                            .insert(uri.clone(), (Instant::now(), *saved));
+                    }
+                    self.catalog.observe_likes(uris.into_iter().zip(flags));
+                }
+            }
             Event::Desktop(state) => {
                 if self.connection.connect.is_none() {
                     let next = state.clone().unwrap_or_default();
@@ -400,6 +526,9 @@ impl Music {
             );
         }
         self.player = state;
+        if changed {
+            self.check_likes();
+        }
         self.tick(cx);
     }
 

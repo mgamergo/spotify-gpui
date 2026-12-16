@@ -149,10 +149,11 @@ impl Page {
 
 #[derive(Default)]
 pub struct Catalog {
-    pub lists: HashMap<Page, Vec<Media>>,
+    lists: HashMap<Page, Vec<Media>>,
+    updated: HashMap<Page, u64>,
     by_uri: HashMap<String, Media>,
     liked: HashSet<String>,
-    pub index: Index,
+    index: Index,
 }
 
 impl Catalog {
@@ -165,25 +166,95 @@ impl Catalog {
     pub fn liked(&self, uri: &str) -> bool {
         self.liked.contains(uri)
     }
+    pub fn observe_likes(&mut self, observed: impl IntoIterator<Item = (String, bool)>) {
+        for (uri, saved) in observed {
+            if saved {
+                self.liked.insert(uri);
+            } else {
+                self.liked.remove(&uri);
+            }
+        }
+    }
     pub fn set_liked(&mut self, item: Media, like: bool) {
+        self.updated
+            .insert(Page::Liked, crate::storage::timestamp());
         let list = self.lists.entry(Page::Liked).or_default();
         if like {
-            if self.liked.insert(item.uri.clone()) {
+            self.liked.insert(item.uri.clone());
+            if !list.iter().any(|i| i.uri == item.uri) {
                 list.insert(0, item.clone());
             }
             self.remember(item);
         } else {
             self.liked.remove(&item.uri);
             list.retain(|i| i.uri != item.uri);
+            self.drop_orphans();
         }
     }
+    fn drop_orphans(&mut self) {
+        let used: HashSet<_> = self
+            .lists
+            .values()
+            .flatten()
+            .map(|i| i.uri.as_str())
+            .chain(self.lists.keys().filter_map(|p| {
+                if let Page::Open(uri) = p {
+                    Some(uri.as_str())
+                } else {
+                    None
+                }
+            }))
+            .collect();
+        self.by_uri.retain(|uri, _| {
+            let live = used.contains(uri.as_str());
+            if !live {
+                self.index.remove(uri);
+            }
+            live
+        });
+    }
     pub fn forget(&mut self, uri: &str) {
-        self.by_uri.remove(uri);
-        self.lists.remove(&Page::Open(uri.to_owned()));
-        self.index = Index::default();
-        for item in self.by_uri.values() {
-            self.index.add(item.clone());
+        let page = Page::Open(uri.to_owned());
+        self.lists.remove(&page);
+        self.updated.remove(&page);
+        self.drop_orphans();
+    }
+    pub fn prune(&mut self, now: u64) -> Vec<Page> {
+        let mut expired: Vec<_> = self
+            .updated
+            .iter()
+            .filter(|(_, time)| **time > now || now - **time >= crate::storage::TTL)
+            .map(|(page, _)| page.clone())
+            .collect();
+        if self.lists.len() > crate::storage::MAX_PAGES {
+            let mut recent: Vec<_> = self.updated.iter().collect();
+            recent.sort_unstable_by_key(|(_, stamp)| std::cmp::Reverse(**stamp));
+            expired.extend(
+                recent
+                    .into_iter()
+                    .skip(crate::storage::MAX_PAGES)
+                    .map(|(page, _)| page.clone()),
+            );
         }
+        for page in &expired {
+            self.updated.remove(page);
+            self.lists.remove(page);
+            if *page == Page::Liked {
+                self.liked.clear();
+            }
+        }
+        if !expired.is_empty() {
+            self.drop_orphans();
+        }
+        expired
+    }
+    pub fn remember_parent(&mut self, item: Media) {
+        let page = Page::Open(item.uri.clone());
+        self.lists.entry(page.clone()).or_default();
+        self.updated
+            .entry(page)
+            .or_insert_with(crate::storage::timestamp);
+        self.remember(item);
     }
     pub fn remember(&mut self, item: Media) {
         if self.by_uri.get(&item.uri) == Some(&item) {
@@ -193,13 +264,19 @@ impl Catalog {
         self.by_uri.insert(item.uri.clone(), item);
     }
     pub fn insert(&mut self, page: Page, items: Vec<Media>) {
+        self.insert_at(page, items, crate::storage::timestamp())
+    }
+    pub fn insert_at(&mut self, page: Page, items: Vec<Media>, updated: u64) {
+        self.updated.insert(page.clone(), updated);
         if page == Page::Liked {
             self.liked = items.iter().map(|i| i.uri.clone()).collect();
         }
         for item in &items {
             self.remember(item.clone());
         }
-        self.lists.insert(page, items);
+        if self.lists.insert(page, items).is_some() {
+            self.drop_orphans();
+        }
     }
     pub fn search(&self, q: &str) -> Vec<Media> {
         self.index.search(q, &self.liked)
@@ -213,6 +290,14 @@ pub struct Index {
 }
 
 impl Index {
+    fn remove(&mut self, uri: &str) {
+        if let Some(index) = self.positions.remove(uri) {
+            self.rows.swap_remove(index);
+            if let Some((moved, _)) = self.rows.get(index) {
+                self.positions.insert(moved.uri.clone(), index);
+            }
+        }
+    }
     pub fn add(&mut self, item: Media) {
         let words = format!("{} {} {}", item.title, item.artist, item.album).to_lowercase();
         let pos = self
@@ -299,6 +384,24 @@ pub fn synthetic(count: usize) -> Vec<Media> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_and_expiry_drop_only_unreferenced_search_entries() {
+        let mut catalog = Catalog::default();
+        let tracks = synthetic(4);
+        catalog.insert_at(Page::Recent, tracks[..3].to_vec(), 50);
+        catalog.insert_at(Page::Liked, tracks[2..].to_vec(), 70);
+        catalog.insert_at(Page::Recent, tracks[..1].to_vec(), 55);
+        assert_eq!(catalog.search("").len(), 3);
+        catalog.prune(56 + crate::storage::TTL);
+        assert_eq!(catalog.search("").len(), 2);
+        assert!(catalog.get(&tracks[0].uri).is_none());
+        assert!(catalog.get(&tracks[2].uri).is_some());
+        catalog.prune(70 + crate::storage::TTL);
+        assert!(catalog.search("").is_empty());
+        assert!(!catalog.liked(&tracks[3].uri));
+        catalog.insert(Page::Recent, tracks);
+        assert_eq!(catalog.search("").len(), 4);
+    }
     #[test]
     fn spotify_links_only() {
         let id = "2TpxZ7JUBn3uw46aR7qd6V";

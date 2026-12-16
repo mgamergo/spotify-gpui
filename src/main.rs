@@ -8,6 +8,7 @@ mod player;
 mod runtime;
 mod shell;
 mod storage;
+mod storage_writer;
 mod ui;
 
 use anyhow::{Result, bail, ensure};

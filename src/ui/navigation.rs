@@ -104,6 +104,7 @@ impl Music {
             self.connection.send(Job::Queue);
         }
         self.request(self.page.clone(), false, false);
+        self.check_likes();
     }
 
     pub(super) fn back(&mut self, reverse: bool, cx: &mut Context<Self>) {
@@ -266,7 +267,7 @@ impl Music {
             self.control(Control::Play(item), cx);
         } else {
             let page = Page::Open(item.uri.clone());
-            self.catalog.remember(item);
+            self.catalog.remember_parent(item);
             self.go(page, cx);
         }
     }

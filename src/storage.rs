@@ -13,8 +13,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const TTL: u64 = 6 * 3600;
-const MAX_PAGES: usize = 60;
+pub const TTL: u64 = 6 * 3600;
+pub const MAX_PAGES: usize = 60;
 
 pub fn directory(var: &str, fallback: &str) -> Result<PathBuf> {
     let dir = env::var_os(var)
@@ -48,6 +48,7 @@ pub struct Preferences {
     pub notifications: bool,
     pub remember_session: bool,
     pub keyring: bool,
+    pub account_tag: Option<String>,
     pub compact: bool,
     pub pins: Vec<String>,
     pub volume: u8,
@@ -65,6 +66,7 @@ impl Default for Preferences {
             notifications: false,
             remember_session: true,
             keyring: false,
+            account_tag: None,
             compact: false,
             pins: vec![],
             volume: 65,
@@ -81,9 +83,10 @@ pub struct Session {
     pub offset: f32,
     pub query: String,
     pub lineup: Vec<Media>,
+    pub collection: Option<Media>,
 }
 
-type PageCache = Vec<(Page, Vec<Media>)>;
+type PageCache = Vec<(Page, Vec<Media>, u64)>;
 
 pub struct Storage(Connection);
 
@@ -94,6 +97,7 @@ impl Storage {
         )?)
     }
     fn init(db: Connection) -> Result<Self> {
+        db.busy_timeout(std::time::Duration::from_millis(150))?;
         db.execute_batch("PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS preferences (id INTEGER PRIMARY KEY, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, updated INTEGER NOT NULL, data BLOB NOT NULL);")?;
@@ -153,7 +157,15 @@ impl Storage {
             "DELETE FROM cache WHERE updated <= ?1 OR updated > ?2",
             params![now.saturating_sub(TTL) as i64, now as i64],
         )?;
-        self.0.execute("DELETE FROM cache WHERE key IN (SELECT key FROM cache ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET ?1)",[MAX_PAGES as i64])?;
+        self.0.execute(
+            "DELETE FROM cache WHERE key IN (
+            SELECT key FROM (
+                SELECT key,row_number() OVER (ORDER BY updated DESC,rowid DESC) AS number,
+                sum(length(data)) OVER (ORDER BY updated DESC,rowid DESC) AS bytes
+                FROM cache WHERE key!='session'
+            ) WHERE number>?1 OR bytes>?2)",
+            params![MAX_PAGES as i64, 12 * 1024 * 1024],
+        )?;
         Ok(())
     }
     pub fn load(&self) -> Result<(Session, PageCache)> {
@@ -162,7 +174,7 @@ impl Storage {
         let mut pages = vec![];
         let mut stmt = self
             .0
-            .prepare("SELECT key,data FROM cache ORDER BY updated, rowid")?;
+            .prepare("SELECT key,data,updated FROM cache ORDER BY updated, rowid")?;
         let mut cursor = stmt.query([])?;
         while let Some(row) = cursor.next()? {
             let key: String = row.get(0)?;
@@ -172,7 +184,7 @@ impl Storage {
             } else if let (Ok(page), Ok(items)) =
                 (serde_json::from_str(&key), serde_json::from_slice(&data))
             {
-                pages.push((page, items));
+                pages.push((page, items, row.get::<_, i64>(2)? as u64));
             }
         }
         Ok((session, pages))
@@ -187,6 +199,55 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::catalog::synthetic;
+    #[test]
+    fn background_writer_drains_and_clear_is_a_barrier() {
+        let mut unique = [0; 16];
+        getrandom::fill(&mut unique).unwrap();
+        let path = std::env::temp_dir().join(format!("spotify-gpui-storage-{unique:x?}.sqlite"));
+        let open = || Storage::init(Connection::open(&path).unwrap()).unwrap();
+        {
+            let writer = crate::storage_writer::Writer::start(open());
+            writer.store_page(&Page::Albums, &synthetic(30)).unwrap();
+            writer
+                .save(&Preferences {
+                    notifications: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            writer.clear().unwrap();
+            assert!(open().load().unwrap().1.is_empty());
+            writer.store_page(&Page::Recent, &synthetic(5)).unwrap();
+        }
+        let database = open();
+        let (_session, items) = database.load().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, Page::Recent);
+        assert!(database.preferences().unwrap().notifications);
+        drop(database);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cache_has_a_total_byte_limit_and_keeps_the_newest_pages() {
+        let db = Storage::memory().unwrap();
+        for n in 0..4 {
+            db.0.execute(
+                "INSERT INTO cache VALUES (?1,?2,zeroblob(5000000))",
+                params![format!("row{n}"), timestamp() as i64],
+            )
+            .unwrap();
+        }
+        db.purge(timestamp()).unwrap();
+        let keys: String =
+            db.0.query_row(
+                "SELECT group_concat(key,',') FROM (SELECT key FROM cache ORDER BY key)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(keys, "row2,row3");
+    }
+
     #[test]
     fn cache_expires_independently_of_preferences() {
         let db = Storage::memory().unwrap();

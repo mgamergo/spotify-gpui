@@ -20,12 +20,12 @@ use std::{
 };
 
 pub enum Job {
-    Restore,
-    Login(String, Arc<AtomicBool>),
+    Login(Option<String>, Arc<AtomicBool>),
     Logout,
     Page(Page, Option<String>, Option<Media>),
     Search(String),
     Lookup(String),
+    Saved(Vec<String>),
     Command(Control, Playback),
     Edit(Edit),
     Devices,
@@ -38,7 +38,8 @@ pub enum Event {
     LoggedOut(Result<()>),
     Page(Page, bool, Result<Batch>),
     Results(String, Result<Vec<Media>>),
-    Found(Result<Media>),
+    Found(String, Result<Media>),
+    Saved(Vec<String>, Result<Vec<bool>>),
     Edited(Edit, Result<()>),
     Devices(Result<Vec<Device>>),
     Queue(Result<Vec<Media>>),
@@ -72,7 +73,7 @@ impl Runtime {
     pub fn desktop(&self, action: Control) {
         let _ = self.desktop.send(action);
     }
-    pub fn sign_in(&mut self, id: String) {
+    pub fn sign_in(&mut self, id: Option<String>) {
         self.cancel();
         let flag = Arc::new(AtomicBool::new(false));
         self.login = Some(flag.clone());
@@ -133,7 +134,9 @@ fn desktop_worker(rx: mpsc::Receiver<Control>, tx: Sender<Event>) {
 fn enqueue(queue: &mut VecDeque<Job>, job: Job) {
     match &job {
         Job::Logout => queue.clear(),
-        Job::Search(_) => queue.retain(|j| !matches!(j, Job::Search(_))),
+        Job::Search(_) | Job::Lookup(_) => {
+            queue.retain(|j| !matches!(j, Job::Search(_) | Job::Lookup(_)))
+        }
         Job::Devices => queue.retain(|j| !matches!(j, Job::Devices)),
         Job::Queue => queue.retain(|j| !matches!(j, Job::Queue)),
         Job::Poll => queue.retain(|j| !matches!(j, Job::Poll)),
@@ -149,6 +152,7 @@ fn enqueue(queue: &mut VecDeque<Job>, job: Job) {
         | Job::Queue
         | Job::Poll => 1,
         Job::Page(_, _, _) => 2,
+        Job::Saved(_) => 3,
         _ => 0,
     };
     let pos = queue
@@ -186,22 +190,20 @@ fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
             break;
         }
         let event = match job {
-            Job::Restore | Job::Login(_, _) => {
-                let candidate = match job {
-                    Job::Login(id, flag) => SpotifyApi::sign_in(id, &flag).and_then(|a| {
-                        anyhow::ensure!(!flag.load(Ordering::Acquire), "Authorization cancelled");
-                        Ok(a)
-                    }),
-                    _ => SpotifyApi::restore()
-                        .and_then(|a| a.context("Sign in to Spotify to connect your library")),
-                };
-                let profile = candidate.and_then(|mut a| {
-                    let profile = a.profile()?;
-                    api = Some(a);
+            Job::Login(id, flag) => {
+                let login = || -> Result<Profile> {
+                    anyhow::ensure!(!flag.load(Ordering::Acquire), "Authorization cancelled");
+                    let mut candidate = match id {
+                        Some(id) => SpotifyApi::sign_in(id, &flag)?,
+                        None => SpotifyApi::restore()?
+                            .context("Sign in to Spotify to connect your library")?,
+                    };
+                    let profile = candidate.profile(&flag)?;
+                    api = Some(candidate);
                     next_poll = Instant::now();
                     Ok(profile)
-                });
-                Event::Account(profile)
+                };
+                Event::Account(login())
             }
             Job::Logout => {
                 api = None;
@@ -240,7 +242,14 @@ fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
                         let result = service.search(&text);
                         Event::Results(text, result)
                     }
-                    Job::Lookup(uri) => Event::Found(service.lookup(&uri)),
+                    Job::Lookup(uri) => {
+                        let result = service.lookup(&uri);
+                        Event::Found(uri, result)
+                    }
+                    Job::Saved(uris) => {
+                        let result = service.saved(&uris);
+                        Event::Saved(uris, result)
+                    }
                     Job::Devices => Event::Devices(service.devices()),
                     Job::Queue => Event::Queue(service.queue()),
                     _ => unreachable!(),

@@ -2,6 +2,10 @@ use super::*;
 
 impl Music {
     pub(super) fn control(&mut self, mut action: Control, cx: &mut Context<Self>) {
+        if self.player.backend != Backend::Offline && !self.player.permits(&action) {
+            self.notice("This Spotify device does not allow that control", cx);
+            return;
+        }
         if let Control::Seek(ms) = action {
             if self.player.duration() == 0 {
                 self.notice("This track has no seekable duration", cx);

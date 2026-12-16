@@ -85,6 +85,7 @@ impl Auth {
             client_id: id,
             refresh_token: String::new(),
         });
+        auth.saved = false;
         auth.apply(tokens)?;
         Ok(auth)
     }
@@ -102,7 +103,7 @@ impl Auth {
             !tokens.access_token.is_empty(),
             "Invalid authorization response"
         );
-        if let Some(next) = tokens.refresh_token.take() {
+        if let Some(next) = tokens.refresh_token.take().filter(|t| !t.is_empty()) {
             self.credentials.refresh_token = next;
             self.saved = false;
         }

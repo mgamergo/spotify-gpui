@@ -23,6 +23,9 @@ fn image(value: &Value) -> String {
 }
 
 pub fn item(value: &Value) -> Option<Media> {
+    if value["is_playable"] == false || value["is_local"] == true {
+        return None;
+    }
     let uri = text(value, "uri");
     let kind = Kind::from_uri(&uri)?;
     let album = &value["album"];
@@ -92,6 +95,14 @@ pub fn playback(value: &Value) -> Option<Playback> {
     }
     Some(Playback {
         backend: Backend::Connect,
+        restricted: device["is_restricted"] == true,
+        disallowed: value["actions"]["disallows"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| **v == true)
+            .map(|(k, _)| k.clone())
+            .collect(),
         playing: value["is_playing"].as_bool().unwrap_or(false),
         item: item(&value["item"]),
         device: text(device, "name"),
@@ -142,5 +153,13 @@ mod tests {
             &json!({"devices":[{"name":"one","id":null},{"name":"two","id":"id","is_restricted":true}]}),
         );
         assert!(d.iter().all(|d| d.restricted));
+        use crate::player::Control;
+        let state = playback(&json!({"device":{"is_restricted":true}})).unwrap();
+        assert!(!state.permits(&Control::Toggle));
+        let state=playback(&json!({"device":{"supports_volume":false,"volume_percent":30},"actions":{"disallows":{"seeking":true,"skipping_next":false}}})).unwrap();
+        assert!(!state.permits(&Control::Seek(2000)));
+        assert!(!state.permits(&Control::Volume(50)));
+        assert!(state.permits(&Control::Next));
+        assert!(item(&json!({"is_playable":false,"uri":"spotify:track:0123456789012345678901","name":"Unavailable"})).is_none());
     }
 }

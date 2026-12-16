@@ -21,6 +21,8 @@ pub struct Playback {
     pub shuffle: bool,
     pub repeat: String,
     pub device: String,
+    pub restricted: bool,
+    pub disallowed: Vec<String>,
 }
 impl Default for Playback {
     fn default() -> Self {
@@ -34,10 +36,30 @@ impl Default for Playback {
             shuffle: false,
             repeat: "off".into(),
             device: String::new(),
+            restricted: false,
+            disallowed: vec![],
         }
     }
 }
 impl Playback {
+    pub fn permits(&self, action: &Control) -> bool {
+        if self.restricted {
+            return false;
+        }
+        let required = match action {
+            Control::Toggle if self.playing => "pausing",
+            Control::Toggle => "resuming",
+            Control::Seek(_) => "seeking",
+            Control::Volume(_) => return self.volume.is_some(),
+            Control::Next => "skipping_next",
+            Control::Previous => "skipping_prev",
+            Control::Shuffle => "toggling_shuffle",
+            Control::Repeat if self.next_repeat() == "track" => "toggling_repeat_track",
+            Control::Repeat => "toggling_repeat_context",
+            _ => return true,
+        };
+        !self.disallowed.iter().any(|key| key == required)
+    }
     pub fn next_repeat(&self) -> &'static str {
         match self.repeat.as_str() {
             "off" => "context",

@@ -94,7 +94,10 @@ impl Shell {
     pub fn update(&self, player: &Playback, local: bool, notify: bool) {
         let _ = self.0.try_send(State {
             player: player.clone(),
-            show_media: player.backend == Backend::Connect && !local && player.item.is_some(),
+            show_media: player.backend == Backend::Connect
+                && !player.restricted
+                && !local
+                && player.item.is_some(),
             notify,
         });
     }

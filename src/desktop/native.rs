@@ -71,6 +71,7 @@ impl Spotify {
             volume,
             shuffle,
             repeat: repeat.into(),
+            ..Default::default()
         })
     }
 

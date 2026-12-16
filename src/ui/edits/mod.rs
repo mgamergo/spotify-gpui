@@ -109,6 +109,9 @@ impl Music {
         match edit {
             Edit::Like(item, save) => {
                 self.catalog.set_liked(item.clone(), save);
+                self.connection
+                    .checked
+                    .insert(item.uri.clone(), (Instant::now(), save));
                 if let Some(db) = &self.db {
                     let _ = db.store_page(&Page::Liked, self.catalog.list(&Page::Liked));
                 }

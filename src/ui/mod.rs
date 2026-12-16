@@ -103,7 +103,7 @@ struct Music {
     mode: Mode,
     prefs: Preferences,
     lyrics: lyrics::Lyrics,
-    db: Option<Storage>,
+    db: Option<crate::storage_writer::Writer>,
     connection: Connection,
     shell: Option<Shell>,
     input: Entity<TextInput>,
@@ -174,8 +174,11 @@ impl Music {
             .unwrap_or_default();
         let (session, pages) = db.as_ref().and_then(|s| s.load().ok()).unwrap_or_default();
         let mut catalog = Catalog::default();
-        for (page, items) in pages {
-            catalog.insert(page, items);
+        for (page, items, updated) in pages {
+            catalog.insert_at(page, items, updated);
+        }
+        if let Some(item) = session.collection {
+            catalog.remember_parent(item);
         }
         let input = cx.new(|cx| TextInput::new("Search music or paste a Spotify link", cx));
         let filter_input = cx.new(|cx| TextInput::new("Filter this list", cx));
@@ -212,7 +215,7 @@ impl Music {
             } else {
                 lyrics::Lyrics::demo()
             },
-            db,
+            db: db.map(crate::storage_writer::Writer::start),
             connection: Connection::default(),
             shell: None,
             input,
@@ -327,6 +330,17 @@ impl Music {
 
     fn persist(&self) {
         self.save();
+        if self
+            .connection
+            .profile
+            .as_ref()
+            .is_some_and(|profile| !profile.saved)
+        {
+            if let Some(db) = &self.db {
+                let _ = db.clear();
+            }
+            return;
+        }
         if let Some(db) = &self.db
             && self.prefs.remember_session
             && !self.connection.logging_out
@@ -338,6 +352,7 @@ impl Music {
                 query: visit.query,
                 offset: visit.offset,
                 lineup: self.queue.clone(),
+                collection: self.collection_item(),
             };
             if db.save_session(&state).is_err() {
                 eprintln!("Could not save navigation.");

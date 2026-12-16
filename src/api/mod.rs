@@ -111,7 +111,7 @@ impl SpotifyApi {
         })
     }
 
-    pub fn profile(&mut self) -> Result<Profile> {
+    pub fn profile(&mut self, cancel: &AtomicBool) -> Result<Profile> {
         let response = self.get("me")?;
         let id = response["id"]
             .as_str()
@@ -121,6 +121,10 @@ impl SpotifyApi {
             .as_str()
             .unwrap_or("Spotify")
             .to_owned();
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::Acquire),
+            "Authorization cancelled"
+        );
         self.auth.save();
         Ok(Profile {
             id,
@@ -279,6 +283,21 @@ impl SpotifyApi {
         parse::item(&self.get(&path)?).context("Spotify item unavailable")
     }
 
+    pub fn saved(&mut self, uris: &[String]) -> Result<Vec<bool>> {
+        ensure!(
+            (1..=40).contains(&uris.len()),
+            "Select up to 40 tracks for a library check"
+        );
+        for uri in uris {
+            id(uri, Kind::Track)?;
+        }
+        let mut url = Url::parse(&self.base)?.join("me/library/contains")?;
+        url.query_pairs_mut().append_pair("uris", &uris.join(","));
+        let result: Vec<bool> =
+            serde_json::from_value(self.get(url.as_str())?).context("Invalid library status")?;
+        ensure!(result.len() == uris.len(), "Incomplete library status");
+        Ok(result)
+    }
     pub fn playback(&mut self) -> Result<Option<Playback>> {
         Ok(parse::playback(&self.get("me/player")?))
     }
@@ -296,6 +315,7 @@ impl SpotifyApi {
     }
 
     pub fn control(&mut self, action: &Control, previous: &Playback) -> Result<()> {
+        ensure!(previous.permits(action), "Playback action unavailable");
         let (method, path, body) = match action {
             Control::Play(item) => {
                 let body = if item.kind == Kind::Track {
@@ -517,6 +537,14 @@ mod tests {
         )
     }
     #[test]
+    fn cancelled_profile_does_not_create_a_session() {
+        let (mut api, worker) =
+            fixture("200 OK", r#"{"id":"demo","display_name":"Test listener"}"#);
+        let cancel = AtomicBool::new(true);
+        assert!(api.profile(&cancel).is_err());
+        worker.join().unwrap();
+    }
+    #[test]
     fn origin_cannot_be_overridden_by_page_cursor() {
         let mut api = SpotifyApi {
             client: client().unwrap(),
@@ -559,6 +587,20 @@ mod tests {
             serde_json::from_str::<Value>(&body).unwrap(),
             json!({"device_ids":["speaker"]})
         );
+    }
+    #[test]
+    fn reads_likes_in_order_and_rejects_partial_replies() {
+        let uris = [
+            "spotify:track:0123456789012345678901".into(),
+            "spotify:track:1123456789012345678901".into(),
+        ];
+        let (mut api, worker) = fixture("200 OK", "[false,true]");
+        assert_eq!(api.saved(&uris).unwrap(), vec![false, true]);
+        let path = worker.join().unwrap().0;
+        assert!(path.starts_with("GET /v1/me/library/contains?uris=spotify%3Atrack%3A"));
+        let (mut api, worker) = fixture("200 OK", "[true]");
+        assert!(api.saved(&uris).is_err());
+        worker.join().unwrap();
     }
     #[test]
     fn reads_library_without_unwrapping_empty_slots() {
