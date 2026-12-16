@@ -196,7 +196,7 @@ impl Music {
                     cx,
                     move |this, _, cx| this.enqueue_local(songs.clone(), false, cx),
                 ));
-                if self.player.backend == Backend::Connect {
+                if self.player.backend == Backend::Connect && !self.player.restricted {
                     let song = item.clone();
                     body = body.child(self.menu_action(
                         "Add track to Spotify queue",

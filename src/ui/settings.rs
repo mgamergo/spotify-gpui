@@ -1,6 +1,6 @@
 use super::keyboard::{COMMANDS, pretty};
 use super::*;
-use std::{fs, process::Stdio, thread};
+use std::fs;
 
 pub(super) fn paragraph(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
@@ -30,7 +30,7 @@ fn heading(glyph: &str, title: &str, p: Palette) -> Div {
 }
 
 impl Music {
-    pub(super) fn launch_desktop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn launch_desktop(&mut self, uri: Option<String>, cx: &mut Context<Self>) {
         if self.mode != Mode::Normal {
             return;
         }
@@ -38,34 +38,7 @@ impl Music {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async {
-                    for (name, args) in [
-                        ("gtk-launch", &["spotify_spotify"][..]),
-                        ("gtk-launch", &["spotify"][..]),
-                        ("xdg-open", &["spotify:"][..]),
-                    ] {
-                        if crate::launch::external(name)
-                            .args(args)
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status()
-                            .is_ok_and(|s| s.success())
-                        {
-                            return true;
-                        }
-                    }
-                    if let Ok(mut child) = crate::launch::external("spotify")
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                    {
-                        thread::spawn(move || {
-                            let _ = child.wait();
-                        });
-                        return true;
-                    }
-                    false
-                })
+                .spawn(async move { crate::launch::spotify(uri.as_deref()) })
                 .await;
             if !result {
                 let _ = this.update(cx, |this, cx| {
@@ -129,7 +102,7 @@ impl Music {
             .child(paragraph(if desktop{"Connected through Linux media controls. Closing this window leaves Spotify playing."}else{"Open the official player for transport controls and playback from Spotify links. You can use this mode without a developer account."},p))
             .child(row().flex_wrap().gap_2()
                 .child(button("open-desktop",if desktop{"Show Spotify"}else{"Open Spotify desktop"},p,false)
-                    .on_click(cx.listener(|this,_,_,cx|this.launch_desktop(cx))))
+                    .on_click(cx.listener(|this,_,_,cx|this.launch_desktop(None, cx))))
                 .when(desktop,|v|v.child(button("desktop-home","Now playing",p,true).on_click(cx.listener(|this,_,_,cx|this.go(Page::Home,cx)))))));
         let mut account = card(p).child(heading("library", "Spotify library & Connect", p));
         if let Some(profile) = &self.connection.profile {

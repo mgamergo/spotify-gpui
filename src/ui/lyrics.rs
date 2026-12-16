@@ -309,12 +309,12 @@ impl Music {
                         ),
                     );
                 } else {
-                    lines = lines.child(
-                        row().child(
-                            button("lyrics-desktop", "Open Spotify desktop", p, true)
-                                .on_click(cx.listener(|this, _, _, cx| this.launch_desktop(cx))),
-                        ),
-                    );
+                    lines =
+                        lines.child(row().child(
+                            button("lyrics-desktop", "Open Spotify desktop", p, true).on_click(
+                                cx.listener(|this, _, _, cx| this.launch_desktop(None, cx)),
+                            ),
+                        ));
                 }
             }
             panel = panel.child(lines).child(

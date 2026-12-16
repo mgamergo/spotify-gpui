@@ -218,8 +218,9 @@ impl Music {
                 });
             }));
         } else if let Some(uri) = uri
-            && self.player.backend == Backend::Desktop
+            && self.mode == Mode::Normal
         {
+            self.selected = 0;
             self.rows = Arc::new(vec![
                 catalog::Item {
                     title: "Open in Spotify desktop".into(),
@@ -257,6 +258,18 @@ impl Music {
         cx.notify()
     }
     pub(super) fn open(&mut self, item: Media, cx: &mut Context<Self>) {
+        if self.mode == Mode::Normal
+            && self.page == Page::Search
+            && !self.connection.online
+            && catalog::parse_link(&self.query).as_ref() == Some(&item.uri)
+        {
+            if self.player.backend == Backend::Desktop {
+                self.control(Control::Play(item), cx);
+            } else {
+                self.launch_desktop(Some(item.uri.clone()), cx);
+            }
+            return;
+        }
         if item.kind == Kind::Track {
             let action = if let Page::Open(uri) = &self.page
                 && self.player.backend != Backend::Desktop

@@ -1,6 +1,11 @@
 //! Opt-in graphics selection for a single launch on hybrid-GPU laptops.
 use anyhow::{Result, ensure};
-use std::{env, os::unix::process::CommandExt, path::Path, process::Command};
+use std::{
+    env,
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 const PROFILE: [&str; 4] = [
     "VK_DRIVER_FILES",
@@ -50,6 +55,47 @@ pub fn external(name: &str) -> Command {
     cmd
 }
 
+pub fn spotify(uri: Option<&str>) -> bool {
+    if uri.is_some_and(|s| crate::catalog::Kind::from_uri(s).is_none()) {
+        return false;
+    }
+    let launch = |name, args: &[&str]| {
+        external(name)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if let Some(uri) = uri
+        && launch("xdg-open", &[uri])
+    {
+        return true;
+    }
+    for app in ["spotify_spotify", "spotify"] {
+        let mut args = vec![app];
+        args.extend(uri);
+        if launch("gtk-launch", &args) {
+            return true;
+        }
+    }
+    if uri.is_none() && launch("xdg-open", &["spotify:"]) {
+        return true;
+    }
+    let Ok(mut child) = external("spotify")
+        .args(uri)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    true
+}
+
 pub fn open_url(url: &str) {
     let mut command = external("xdg-open");
     command.arg(url);
@@ -63,6 +109,18 @@ pub fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_handoff_rejects_non_spotify_arguments() {
+        for value in [
+            "file:///private",
+            "--version",
+            "spotify:track:invalid",
+            "https://example.net",
+        ] {
+            assert!(!spotify(Some(value)));
+        }
+    }
 
     #[test]
     fn graphics_profile_does_not_reach_external_apps() {

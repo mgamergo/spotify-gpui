@@ -525,7 +525,7 @@ impl Music {
                                         } else if this.connection.online {
                                             this.toggle(Panel::Devices, cx);
                                         } else {
-                                            this.launch_desktop(cx);
+                                            this.launch_desktop(None, cx);
                                         }
                                     }),
                                 ))

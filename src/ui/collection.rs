@@ -293,7 +293,14 @@ impl Music {
                 }),
             ));
         }
-        if self.rows.iter().any(|i| i.kind == Kind::Track) {
+        let sequence = matches!(self.player.backend, Backend::Connect | Backend::Demo)
+            && !self.player.restricted;
+        let context = self
+            .collection_item()
+            .is_some_and(|item| matches!(item.kind, Kind::Album | Kind::Playlist))
+            && self.sort == Sort::Original
+            && self.filter.is_none();
+        if (sequence || context) && self.rows.iter().any(|i| i.kind == Kind::Track) {
             tools = tools
                 .child(
                     button(
@@ -304,10 +311,12 @@ impl Music {
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.play_list(false, cx))),
                 )
-                .child(
-                    button("shuffle-once", "Shuffle once", p, false)
-                        .on_click(cx.listener(|this, _, _, cx| this.play_list(true, cx))),
-                );
+                .when(sequence, |v| {
+                    v.child(
+                        button("shuffle-once", "Shuffle once", p, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.play_list(true, cx))),
+                    )
+                });
         }
         if queue && !self.queue.is_empty() {
             if self.can_edit() {
@@ -464,7 +473,7 @@ impl Music {
             } else if self.page == Page::Queue {
                 "Press Shift + Enter on a track to add it here."
             } else if self.page == Page::Search
-                && self.player.backend == Backend::Desktop
+                && self.mode == Mode::Normal
                 && !self.connection.online
             {
                 "Paste a Spotify link, or sign in to search the catalog."
