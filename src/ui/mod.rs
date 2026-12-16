@@ -1,3 +1,5 @@
+mod input;
+pub use style::Theme;
 mod art;
 mod style;
 mod views;
@@ -22,6 +24,7 @@ pub enum Mode {
 pub fn run(mode: Mode) {
     let start = Instant::now();
     gpui_platform::application().run(move |cx| {
+        input::register(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -190,6 +193,7 @@ impl Music {
         s.progress = s.position();
         s.observed = Instant::now();
         match action {
+            Control::Context(_, _) | Control::Sequence(_) => return,
             Control::Play(item) => {
                 s.item = Some(item);
                 s.playing = true;

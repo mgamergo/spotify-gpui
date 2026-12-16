@@ -1,4 +1,4 @@
-//! One-shot, read-only Connect check. Authorization and tokens live for one invocation.
+//! PKCE browser sign-in and the Phase 0 read-only CLI check.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{StatusCode, Url, blocking::Client, redirect::Policy};
@@ -14,8 +14,8 @@ use std::{
 };
 
 const SCOPE: &str = "user-read-playback-state";
-const REDIRECT: &str = "http://127.0.0.1:43821/callback";
-const TOKEN: &str = "https://accounts.spotify.com/api/token";
+pub const REDIRECT: &str = "http://127.0.0.1:43821/callback";
+pub const TOKEN: &str = "https://accounts.spotify.com/api/token";
 const DEVICES: &str = "https://api.spotify.com/v1/me/player/devices";
 const PLAYBACK: &str = "https://api.spotify.com/v1/me/player";
 
@@ -25,7 +25,7 @@ fn nonce() -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn authorization_url(client_id: &str, state: &str, verifier: &str) -> Result<Url> {
+fn authorization_url(client_id: &str, state: &str, verifier: &str, scope: &str) -> Result<Url> {
     let mut url = Url::parse("https://accounts.spotify.com/authorize")?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     url.query_pairs_mut().extend_pairs([
@@ -33,7 +33,7 @@ fn authorization_url(client_id: &str, state: &str, verifier: &str) -> Result<Url
         ("response_type", "code"),
         ("redirect_uri", REDIRECT),
         ("state", state),
-        ("scope", SCOPE),
+        ("scope", scope),
         ("code_challenge_method", "S256"),
         ("code_challenge", &challenge),
     ]);
@@ -83,10 +83,15 @@ fn receive(
     state: &str,
     timeout: Duration,
     mut launcher: Option<process::Child>,
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<String> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            "Authorization cancelled"
+        );
         if let Some(child) = launcher.as_mut()
             && let Some(status) = child.try_wait()?
         {
@@ -117,7 +122,10 @@ fn receive(
         let (status, message) = match result {
             Callback::Ignore => ("400 Bad Request", "Invalid callback."),
             Callback::Denied => ("403 Forbidden", "Authorization declined."),
-            Callback::Code(_) => ("200 OK", "Return to the terminal to check the result."),
+            Callback::Code(_) => (
+                "200 OK",
+                "Return to spotify-gpui to finish connecting. You can close this tab.",
+            ),
         };
         let _ = write!(
             stream,
@@ -202,9 +210,11 @@ fn inspect(
     })
 }
 
-pub fn probe() -> Result<()> {
-    let client_id = env::var("SPOTIFY_CLIENT_ID")
-        .context("Set SPOTIFY_CLIENT_ID to your own app's public client ID")?;
+pub fn authorize(
+    client_id: &str,
+    scope: &str,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<(String, String)> {
     ensure!(
         client_id.len() == 32 && client_id.bytes().all(|c| c.is_ascii_hexdigit()),
         "Expected a Spotify client ID"
@@ -213,15 +223,32 @@ pub fn probe() -> Result<()> {
         TcpListener::bind("127.0.0.1:43821").context("Loopback callback port unavailable")?;
     let state = nonce()?;
     let verifier = nonce()?;
-    let url = authorization_url(&client_id, &state, &verifier)?;
-    println!("Authorize read-only playback access in the browser. Waiting up to three minutes.");
+    let url = authorization_url(client_id, &state, &verifier, scope)?;
     let browser = Command::new("xdg-open")
         .arg(url.as_str())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
     // xdg-open can exec the user's browser. Never kill it when authorization ends.
-    let code = receive(listener, &state, Duration::from_secs(180), Some(browser))?;
+    let code = receive(
+        listener,
+        &state,
+        Duration::from_secs(180),
+        Some(browser),
+        cancelled,
+    )?;
+    Ok((code, verifier))
+}
+
+pub fn probe() -> Result<()> {
+    let client_id = env::var("SPOTIFY_CLIENT_ID")
+        .context("Set SPOTIFY_CLIENT_ID to your own app's public client ID")?;
+    println!("Authorize read-only playback access in the browser. Waiting up to three minutes.");
+    let (code, verifier) = authorize(
+        &client_id,
+        SCOPE,
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
     let client = Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(Policy::none())
@@ -248,7 +275,7 @@ mod tests {
     #[test]
     fn rfc7636_challenge_and_minimal_permissions() {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let url = authorization_url("app", "state", verifier).unwrap();
+        let url = authorization_url("app", "state", verifier, SCOPE).unwrap();
         let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
         assert_eq!(
             params["code_challenge"],
@@ -284,7 +311,14 @@ mod tests {
     fn failed_browser_does_not_wait_for_callback() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let child = Command::new("false").spawn().unwrap();
-        let err = receive(listener, "test", Duration::from_secs(2), Some(child)).unwrap_err();
+        let err = receive(
+            listener,
+            "test",
+            Duration::from_secs(2),
+            Some(child),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("Browser launcher failed"));
     }
 
@@ -311,7 +345,14 @@ mod tests {
             }
         });
         assert_eq!(
-            receive(listener, "ok", Duration::from_secs(4), None).unwrap(),
+            receive(
+                listener,
+                "ok",
+                Duration::from_secs(4),
+                None,
+                &std::sync::atomic::AtomicBool::new(false)
+            )
+            .unwrap(),
             "a+b"
         );
         browser.join().unwrap();

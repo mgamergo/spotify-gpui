@@ -38,6 +38,13 @@ impl Default for Playback {
     }
 }
 impl Playback {
+    pub fn next_repeat(&self) -> &'static str {
+        match self.repeat.as_str() {
+            "off" => "context",
+            "context" => "track",
+            _ => "off",
+        }
+    }
     pub fn position(&self) -> u64 {
         let elapsed = if self.playing {
             self.observed.elapsed().as_millis() as u64
@@ -57,6 +64,8 @@ impl Playback {
 #[derive(Debug, Clone)]
 pub enum Control {
     Play(Media),
+    Context(String, Option<Media>),
+    Sequence(Vec<Media>),
     Toggle,
     Next,
     Previous,
@@ -64,4 +73,12 @@ pub enum Control {
     Volume(u8),
     Shuffle,
     Repeat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub restricted: bool,
 }

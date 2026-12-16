@@ -1,3 +1,4 @@
+mod native;
 use anyhow::{Context, Result, bail, ensure};
 use dbus::{
     Path,

@@ -1,9 +1,12 @@
+mod api;
 mod catalog;
 mod connect;
 mod demo;
 mod desktop;
 mod metrics;
 mod player;
+mod runtime;
+mod storage;
 mod ui;
 
 use anyhow::{Result, bail, ensure};

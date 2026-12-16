@@ -1,0 +1,279 @@
+//! Blocking network and D-Bus work lives off the GPUI thread. Only explicit user
+//! actions can change playback. Observing or reconnecting never starts playback.
+use crate::{
+    api::{self, Batch, Edit, Profile, SpotifyApi},
+    catalog::{Media, Page},
+    desktop::Spotify,
+    player::{Control, Device, Playback},
+};
+use anyhow::{Context, Result};
+use async_channel::Sender;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub enum Job {
+    Restore,
+    Login(String, Arc<AtomicBool>),
+    Logout,
+    Page(Page, Option<String>, Option<Media>),
+    Search(String),
+    Lookup(String),
+    Command(Control, Playback),
+    Edit(Edit),
+    Devices,
+    Queue,
+    Poll,
+}
+
+pub enum Event {
+    Account(Result<Profile>),
+    LoggedOut(Result<()>),
+    Page(Page, bool, Result<Batch>),
+    Results(String, Result<Vec<Media>>),
+    Found(Result<Media>),
+    Edited(Edit, Result<()>),
+    Devices(Result<Vec<Device>>),
+    Queue(Result<Vec<Media>>),
+    Connect(Result<Option<Playback>>),
+    Desktop(Option<Playback>),
+    Error(String),
+}
+
+pub struct Runtime {
+    desktop: mpsc::Sender<Control>,
+    web: mpsc::Sender<Job>,
+    login: Option<Arc<AtomicBool>>,
+}
+
+impl Runtime {
+    pub fn start(events: Sender<Event>) -> Self {
+        let (desktop, rx) = mpsc::channel();
+        let tx = events.clone();
+        thread::spawn(move || desktop_worker(rx, tx));
+        let (web, rx) = mpsc::channel();
+        thread::spawn(move || web_worker(rx, events));
+        Self {
+            desktop,
+            web,
+            login: None,
+        }
+    }
+    pub fn send(&self, job: Job) {
+        let _ = self.web.send(job);
+    }
+    pub fn desktop(&self, action: Control) {
+        let _ = self.desktop.send(action);
+    }
+    pub fn sign_in(&mut self, id: String) {
+        self.cancel();
+        let flag = Arc::new(AtomicBool::new(false));
+        self.login = Some(flag.clone());
+        self.send(Job::Login(id, flag));
+    }
+    pub fn cancel(&mut self) {
+        if let Some(flag) = self.login.take() {
+            flag.store(true, Ordering::Release)
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn desktop_worker(rx: mpsc::Receiver<Control>, tx: Sender<Event>) {
+    let mut desktop = None;
+    let mut was_attached = false;
+    let mut delay = Duration::ZERO;
+    loop {
+        let action = match rx.recv_timeout(delay) {
+            Ok(action) => Some(action),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if desktop.is_none() {
+            desktop = Spotify::attach().ok();
+        }
+        if let Some(action) = action {
+            let result = desktop
+                .as_ref()
+                .context("Open Spotify desktop first")
+                .and_then(|d| d.command(&action));
+            if result.is_err() {
+                let _ = tx.send_blocking(Event::Error(
+                    "Spotify desktop could not apply that command".into(),
+                ));
+            }
+            delay = Duration::from_millis(160);
+            continue;
+        }
+        let state = desktop.as_ref().and_then(|d| d.playback().ok());
+        let attached = state.is_some();
+        if !attached {
+            desktop = None;
+        }
+        delay = Duration::from_secs(if attached { 2 } else { 5 });
+        if (attached || was_attached) && tx.send_blocking(Event::Desktop(state)).is_err() {
+            break;
+        }
+        was_attached = attached;
+    }
+}
+
+fn enqueue(queue: &mut VecDeque<Job>, job: Job) {
+    match &job {
+        Job::Logout => queue.clear(),
+        Job::Search(_) => queue.retain(|j| !matches!(j, Job::Search(_))),
+        Job::Devices => queue.retain(|j| !matches!(j, Job::Devices)),
+        Job::Queue => queue.retain(|j| !matches!(j, Job::Queue)),
+        Job::Poll => queue.retain(|j| !matches!(j, Job::Poll)),
+        Job::Page(p, c, _) => queue.retain(|j| !matches!(j,Job::Page(q,d,_) if p==q && c==d)),
+        _ => {}
+    }
+    // User controls jump ahead of bulk reads. Never reorder or discard writes.
+    let priority = |job: &Job| match job {
+        Job::Page(Page::Open(_), _, _)
+        | Job::Search(_)
+        | Job::Lookup(_)
+        | Job::Devices
+        | Job::Queue
+        | Job::Poll => 1,
+        Job::Page(_, _, _) => 2,
+        _ => 0,
+    };
+    let pos = queue
+        .iter()
+        .position(|j| priority(j) > priority(&job))
+        .unwrap_or(queue.len());
+    queue.insert(pos, job);
+}
+
+fn web_worker(rx: mpsc::Receiver<Job>, tx: Sender<Event>) {
+    let mut api: Option<SpotifyApi> = None;
+    let mut pending = VecDeque::new();
+    let mut next_poll = Instant::now();
+    loop {
+        if pending.is_empty() {
+            let wait = if api.is_some() {
+                next_poll.saturating_duration_since(Instant::now())
+            } else {
+                Duration::from_secs(3600)
+            };
+            match rx.recv_timeout(wait) {
+                Ok(job) => enqueue(&mut pending, job),
+                Err(RecvTimeoutError::Timeout) if api.is_some() => pending.push_back(Job::Poll),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        while let Ok(job) = rx.try_recv() {
+            enqueue(&mut pending, job);
+        }
+        let Some(job) = pending.pop_front() else {
+            continue;
+        };
+        if tx.is_closed() {
+            break;
+        }
+        let event = match job {
+            Job::Restore | Job::Login(_, _) => {
+                let candidate = match job {
+                    Job::Login(id, flag) => SpotifyApi::sign_in(id, &flag).and_then(|a| {
+                        anyhow::ensure!(!flag.load(Ordering::Acquire), "Authorization cancelled");
+                        Ok(a)
+                    }),
+                    _ => SpotifyApi::restore()
+                        .and_then(|a| a.context("Sign in to Spotify to connect your library")),
+                };
+                let profile = candidate.and_then(|mut a| {
+                    let profile = a.profile()?;
+                    api = Some(a);
+                    next_poll = Instant::now();
+                    Ok(profile)
+                });
+                Event::Account(profile)
+            }
+            Job::Logout => {
+                api = None;
+                Event::LoggedOut(api::forget())
+            }
+            job => {
+                let Some(service) = api.as_mut() else {
+                    continue;
+                };
+                match job {
+                    Job::Poll => {
+                        let state = service.playback();
+                        let seconds = if state.is_err() { 45 } else { 12 };
+                        next_poll = Instant::now() + Duration::from_secs(seconds);
+                        Event::Connect(state)
+                    }
+                    Job::Command(action, previous) => match service.control(&action, &previous) {
+                        Ok(()) => {
+                            next_poll = Instant::now() + Duration::from_millis(350);
+                            continue;
+                        }
+                        Err(err) => Event::Error(err.to_string()),
+                    },
+                    Job::Edit(edit) => {
+                        let result = service.edit(&edit);
+                        if matches!(edit, Edit::Transfer(_)) {
+                            next_poll = Instant::now() + Duration::from_millis(600);
+                        }
+                        Event::Edited(edit, result)
+                    }
+                    Job::Page(page, next, parent) => {
+                        let result = service.page(&page, next.as_deref(), parent.as_ref());
+                        Event::Page(page, next.is_some(), result)
+                    }
+                    Job::Search(text) => {
+                        let result = service.search(&text);
+                        Event::Results(text, result)
+                    }
+                    Job::Lookup(uri) => Event::Found(service.lookup(&uri)),
+                    Job::Devices => Event::Devices(service.devices()),
+                    Job::Queue => Event::Queue(service.queue()),
+                    _ => unreachable!(),
+                }
+            }
+        };
+        if tx.send_blocking(event).is_err() {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interactive_writes_are_ordered_and_search_is_coalesced() {
+        let mut q = VecDeque::new();
+        for job in [
+            Job::Page(Page::Albums, None, None),
+            Job::Search("old".into()),
+            Job::Edit(Edit::Transfer("1".into())),
+            Job::Search("new".into()),
+            Job::Edit(Edit::Transfer("2".into())),
+        ] {
+            enqueue(&mut q, job);
+        }
+        assert_eq!(q.len(), 4);
+        for expected in ["1", "2"] {
+            assert!(matches!(q.pop_front(),Some(Job::Edit(Edit::Transfer(id))) if id==expected));
+        }
+        assert!(matches!(q.pop_front(),Some(Job::Search(s)) if s=="new"));
+        enqueue(&mut q, Job::Logout);
+        assert_eq!(q.len(), 1);
+    }
+}
