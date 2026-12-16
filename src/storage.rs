@@ -1,5 +1,5 @@
 use crate::{
-    catalog::{Media, Page},
+    catalog::{Catalog, Media, Page},
     ui::Theme,
 };
 use anyhow::{Context, Result};
@@ -88,6 +88,41 @@ pub struct Session {
 
 type PageCache = Vec<(Page, Vec<Media>, u64)>;
 
+#[derive(Default)]
+pub struct InitialState {
+    pub db: Option<Storage>,
+    pub prefs: Preferences,
+    pub session: Session,
+    pub catalog: Catalog,
+}
+
+impl InitialState {
+    pub fn load() -> Self {
+        let Ok(db) = Storage::open() else {
+            return Self::default();
+        };
+        Self::restore(db)
+    }
+
+    fn restore(db: Storage) -> Self {
+        let prefs = db.preferences().unwrap_or_default();
+        let (mut session, pages) = db.load().unwrap_or_default();
+        let mut catalog = Catalog::default();
+        for (page, items, updated) in pages {
+            catalog.insert_at(page, items, updated);
+        }
+        if let Some(item) = session.collection.take() {
+            catalog.remember_parent(item);
+        }
+        Self {
+            db: Some(db),
+            prefs,
+            session,
+            catalog,
+        }
+    }
+}
+
 pub struct Storage(Connection);
 
 impl Storage {
@@ -100,10 +135,9 @@ impl Storage {
         db.busy_timeout(std::time::Duration::from_millis(150))?;
         db.execute_batch("PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS preferences (id INTEGER PRIMARY KEY, data BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, updated INTEGER NOT NULL, data BLOB NOT NULL);")?;
-        let s = Self(db);
-        s.purge(timestamp())?;
-        Ok(s)
+            CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, updated INTEGER NOT NULL, data BLOB NOT NULL);
+            CREATE INDEX IF NOT EXISTS cache_updated ON cache(updated);")?;
+        Ok(Self(db))
     }
     #[cfg(test)]
     pub fn memory() -> Result<Self> {
@@ -178,11 +212,11 @@ impl Storage {
         let mut cursor = stmt.query([])?;
         while let Some(row) = cursor.next()? {
             let key: String = row.get(0)?;
-            let data: Vec<u8> = row.get(1)?;
+            let data = row.get_ref(1)?.as_blob()?;
             if key == "session" {
-                session = serde_json::from_slice(&data).unwrap_or_default()
+                session = serde_json::from_slice(data).unwrap_or_default()
             } else if let (Ok(page), Ok(items)) =
-                (serde_json::from_str(&key), serde_json::from_slice(&data))
+                (serde_json::from_str(&key), serde_json::from_slice(data))
             {
                 pages.push((page, items, row.get::<_, i64>(2)? as u64));
             }
@@ -199,6 +233,28 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::catalog::synthetic;
+    #[test]
+    fn startup_returns_cached_rows_and_search_ready_for_the_first_frame() {
+        let db = Storage::memory().unwrap();
+        let songs = synthetic(35);
+        db.store_page(&Page::Liked, &songs).unwrap();
+        db.save_session(&Session {
+            page: Page::Liked,
+            selected: 12,
+            ..Default::default()
+        })
+        .unwrap();
+        let state = std::thread::spawn(move || InitialState::restore(db))
+            .join()
+            .unwrap();
+        assert_eq!(
+            state.catalog.list(&state.session.page)[state.session.selected],
+            songs[12]
+        );
+        assert_eq!(state.catalog.search("liked: northern"), songs);
+        assert!(state.db.is_some());
+    }
+
     #[test]
     fn background_writer_drains_and_clear_is_a_barrier() {
         let mut unique = [0; 16];

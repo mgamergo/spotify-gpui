@@ -151,14 +151,13 @@ impl Page {
 pub struct Catalog {
     lists: HashMap<Page, Arc<Vec<Media>>>,
     updated: HashMap<Page, u64>,
-    by_uri: HashMap<String, Media>,
     liked: HashSet<String>,
     index: Index,
 }
 
 impl Catalog {
     pub fn get(&self, uri: &str) -> Option<Media> {
-        self.by_uri.get(uri).cloned()
+        self.index.get(uri).cloned()
     }
     pub fn list(&self, page: &Page) -> &[Media] {
         self.lists.get(page).map_or(&[], |list| list.as_slice())
@@ -208,13 +207,7 @@ impl Catalog {
                 }
             }))
             .collect();
-        self.by_uri.retain(|uri, _| {
-            let live = used.contains(uri.as_str());
-            if !live {
-                self.index.remove(uri);
-            }
-            live
-        });
+        self.index.retain(&used);
     }
     pub fn forget(&mut self, uri: &str) {
         let page = Page::Open(uri.to_owned());
@@ -260,11 +253,7 @@ impl Catalog {
         self.remember(item);
     }
     pub fn remember(&mut self, item: Media) {
-        if self.by_uri.get(&item.uri) == Some(&item) {
-            return;
-        }
-        self.index.add(item.clone());
-        self.by_uri.insert(item.uri.clone(), item);
+        self.index.add(item);
     }
     pub fn insert(&mut self, page: Page, items: Vec<Media>) {
         self.insert_at(page, items, crate::storage::timestamp())
@@ -273,6 +262,10 @@ impl Catalog {
         self.updated.insert(page.clone(), updated);
         if page == Page::Liked {
             self.liked = items.iter().map(|i| i.uri.clone()).collect();
+        }
+        if self.index.rows.is_empty() {
+            self.index.rows.reserve(items.len());
+            self.index.positions.reserve(items.len());
         }
         for item in &items {
             self.remember(item.clone());
@@ -287,30 +280,41 @@ impl Catalog {
 }
 
 #[derive(Default)]
-pub struct Index {
+struct Index {
     rows: Vec<(Media, String)>,
     positions: HashMap<String, usize>,
 }
 
 impl Index {
-    fn remove(&mut self, uri: &str) {
-        if let Some(index) = self.positions.remove(uri) {
-            self.rows.swap_remove(index);
-            if let Some((moved, _)) = self.rows.get(index) {
-                self.positions.insert(moved.uri.clone(), index);
-            }
-        }
+    fn get(&self, uri: &str) -> Option<&Media> {
+        self.positions.get(uri).map(|&pos| &self.rows[pos].0)
     }
-    pub fn add(&mut self, item: Media) {
+
+    fn retain(&mut self, used: &HashSet<&str>) {
+        // Keep the original tie order for equally ranked search results.
+        let mut position = 0;
+        self.rows.retain(|(item, _)| {
+            if !used.contains(item.uri.as_str()) {
+                self.positions.remove(&item.uri);
+                return false;
+            }
+            *self.positions.get_mut(&item.uri).unwrap() = position;
+            position += 1;
+            true
+        });
+    }
+
+    fn add(&mut self, item: Media) {
+        let existing = self.positions.get(&item.uri).copied();
+        if existing.is_some_and(|pos| self.rows[pos].0 == item) {
+            return;
+        }
         let words = format!("{} {} {}", item.title, item.artist, item.album).to_lowercase();
-        let pos = self
-            .positions
-            .entry(item.uri.clone())
-            .or_insert(self.rows.len());
-        if *pos == self.rows.len() {
-            self.rows.push((item, words))
+        if let Some(pos) = existing {
+            self.rows[pos] = (item, words);
         } else {
-            self.rows[*pos] = (item, words)
+            self.positions.insert(item.uri.clone(), self.rows.len());
+            self.rows.push((item, words));
         }
     }
 
@@ -394,6 +398,21 @@ pub fn synthetic(count: usize) -> Vec<Media> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lookup_and_search_keep_the_same_order_and_metadata_after_cache_eviction() {
+        let mut catalog = Catalog::default();
+        let songs = synthetic(7);
+        catalog.insert(Page::Recent, songs.clone());
+        let mut remaining = vec![songs[1].clone(), songs[3].clone(), songs[5].clone()];
+        Arc::make_mut(&mut remaining[1]).title = "Renamed".into();
+        catalog.insert(Page::Recent, remaining.clone());
+        assert_eq!(catalog.search(""), remaining);
+        assert_eq!(catalog.search("renamed"), vec![remaining[1].clone()]);
+        for song in remaining {
+            assert_eq!(catalog.get(&song.uri).as_ref(), Some(&song));
+        }
+        assert!(catalog.get(&songs[2].uri).is_none());
+    }
     #[test]
     fn refresh_and_expiry_drop_only_unreferenced_search_entries() {
         let mut catalog = Catalog::default();

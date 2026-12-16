@@ -13,7 +13,7 @@ mod settings;
 use crate::{
     api::Edit,
     runtime::Job,
-    storage::{Preferences, Session, Storage},
+    storage::{InitialState, Preferences, Session},
 };
 use connection::Connection;
 use edits::{Dialog, Undo};
@@ -54,6 +54,9 @@ pub fn run(mode: Mode) {
     if matches!(launch, Launch::Existing) {
         return;
     }
+    // Read and index the cache while GPUI initializes the display. Join before
+    // drawing so a late restore can never overwrite user input or fresh pages.
+    let restore = (mode == Mode::Normal).then(|| std::thread::spawn(InitialState::load));
     gpui_platform::application().run(move |cx| {
         input::register(cx);
         cx.on_window_closed(|cx, _| {
@@ -80,7 +83,10 @@ pub fn run(mode: Mode) {
             },
             move |window, cx| {
                 window.set_window_title("spotify-gpui");
-                cx.new(|cx| Music::new(mode, start, launch, window, cx))
+                let initial = restore
+                    .and_then(|task| task.join().ok())
+                    .unwrap_or_default();
+                cx.new(|cx| Music::new(mode, start, launch, initial, window, cx))
             },
         );
         if let Err(e) = window {
@@ -160,25 +166,19 @@ impl Music {
         mode: Mode,
         started: Instant,
         launch: Launch,
+        initial: InitialState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let normal = mode == Mode::Normal;
-        let db = if normal { Storage::open().ok() } else { None };
-        let prefs = db
-            .as_ref()
-            .and_then(|s| s.preferences().ok())
-            .unwrap_or_default();
-        let (session, pages) = db.as_ref().and_then(|s| s.load().ok()).unwrap_or_default();
-        let mut catalog = Catalog::default();
-        for (page, items, updated) in pages {
-            catalog.insert_at(page, items, updated);
-        }
-        if let Some(item) = session.collection {
-            catalog.remember_parent(item);
-        }
+        let InitialState {
+            db,
+            prefs,
+            session,
+            catalog,
+        } = initial;
         let input = cx.new(|cx| TextInput::new("Search music or paste a Spotify link", cx));
         let filter_input = cx.new(|cx| TextInput::new("Filter this list", cx));
         let client_id = cx.new(|cx| TextInput::new("Spotify client ID", cx));

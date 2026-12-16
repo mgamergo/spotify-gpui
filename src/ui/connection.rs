@@ -209,6 +209,10 @@ impl Music {
 
     pub(super) fn refresh(&mut self) {
         self.connection.send(Job::Poll);
+        self.refresh_library();
+    }
+
+    fn refresh_library(&mut self) {
         for page in [
             self.page.clone(),
             Page::Playlists,
@@ -317,7 +321,8 @@ impl Music {
                         self.connection.online = true;
                         self.client_id.update(cx, |id, cx| id.set("", cx));
                         self.save();
-                        self.refresh();
+                        // The worker polls playback immediately on successful login.
+                        self.refresh_library();
                         if self.page == Page::Settings {
                             self.go(Page::Home, cx);
                         }
