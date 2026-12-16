@@ -25,6 +25,17 @@ The native Settings window connected a fictional account. The test observed one 
 
 The forced Vulkan driver could not create a surface on the Xwayland test display. The process restored automatic graphics selection, retried once and opened the window. The Wayland tests used the selected Vulkan driver directly.
 
+## Transport and Linux output checks
+
+- A loopback HTTP server reproduced the missing length header on Next. With the fix, empty Connect writes sent exactly one zero length and retained the displayed device ID. The native window sent one request each for Next, Previous, restart, resume and pause. Disallowing both previous and seek prevented a write.
+- The test server replaced the item, changed the player and changed each permission between the last poll and a restart. Each case stopped before the seek. A separate run rejected the seek with HTTP 401 and advanced playback during token renewal. The window fetched the new state and waited for another action. The next press sent a real Previous command to the fixture.
+- The desktop fixture accepted a restart at position zero only for the expected track. With the previous-track capability disabled, an external MPRIS Previous call left playback alone.
+- An isolated PipeWire server had two virtual outputs and two silent streams. Both streams started on speakers with headphones selected as the default. The installed controller moved the Spotify desktop fixture to headphones and left the browser fixture on speakers. Changing the stream or default before clicking invalidated the action. Changing `PULSE_SERVER` did not override the local socket.
+
+These checks exercise the native UI, request format, and routing policy. They cannot establish that an individual Spotify session accepted a skip, or which device produced audible sound in a past session.
+
+With the compiler stopped, the updated installed binary ran on a private 1280 × 820 headless Wayland display using hardware Vulkan and a simulated MPRIS player. Across separate 30-second samples, the controller averaged 0.033% of one CPU core paused and 0.400% during simulated playback. The corresponding PSS readings were 63.23 and 63.43 MB. The compositor logged a DRM file descriptor warning during the run, but the captured frame showed playback progress advancing. This sample excludes the external player, audio decoding and library synchronization.
+
 ## Performance sample
 
 The installed `dist` binary ran with one integrated Vulkan driver on a 165 Hz display. The launch tests used a temporary profile without a session bus or keyring. The scrolling and search workload used generated music. None of the benchmark runs accessed a Spotify account. Numbers can vary with power policy, GPU selection, window size and other workloads.

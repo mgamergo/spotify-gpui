@@ -42,6 +42,18 @@ The app uses [browser authorization with PKCE](https://developer.spotify.com/per
 
 **Sign out** removes the saved credential and clears cached library, artwork and navigation. If the keyring is locked, unlock it and use **Forget sign-in** to retry removal. **Clear cached music and history** also resets pins and the local queue. No audio is downloaded. No analytics or application telemetry is sent.
 
+## Check where music is playing
+
+Press **Ctrl+D** to see the Linux default output and the active Spotify Connect player. Use **Refresh devices** after connecting headphones or changing players.
+
+- If Spotify desktop is using the laptop speakers while Linux has selected headphones, choose **Use Linux default**. This moves the identified Spotify desktop stream and checks the new output. It leaves the default device and other apps alone.
+- If there is no local Spotify stream, check the active player. For a browser, use its audio controls or the desktop sound mixer. For a phone or speaker, use **Transfer here** on the computer's entry to listen locally.
+- Local output inspection needs `pactl` with JSON support, `timeout` and a local PulseAudio or PipeWire Pulse server. When the stream is ambiguous or the tools are missing, use Linux sound settings.
+
+`spotify-gpui audio-status` prints the default output, detected Spotify desktop route and available Connect controls. It can use your saved keyring session to check playback. It never starts, skips or transfers music. Device names can be personal, so review the output before sharing it.
+
+**Previous** requests a previous track when the player allows it. When a skip back is unavailable but the current track is seekable, the in-app control changes to **Restart track**. If the item, device or permissions changed since the last update, check the current player and try again.
+
 ## Use the keyboard
 
 Press **Ctrl+Shift+P** and type part of a command, such as `themes`, `shortcuts` or `diagnostics`. Open **Settings → Shortcuts** to replace a binding, add an alternate key, remove a binding or restore defaults. Conflicts are reported before changes are saved. Only the desktop's media keys for play/pause, previous and next are intended to be global.
@@ -58,7 +70,7 @@ Press **Ctrl+Shift+P** and type part of a command, such as `themes`, `shortcuts`
 | Ctrl+N · Ctrl+Shift+A | Create a playlist · add selected tracks to a playlist |
 | Ctrl+A · Alt+↑ or ↓ · Delete · Ctrl+Z | Select all · reorder · remove · undo when supported |
 | Shift+F10 · F5 · Ctrl+End | Selection actions · refresh · load more |
-| Ctrl+B · Ctrl+M · Ctrl+Y | Toggle the library · mini player · lyrics panel |
+| Ctrl+B · Ctrl+M · Ctrl+Y · Ctrl+D | Toggle the library · mini player · lyrics panel · playback devices |
 | Ctrl+, · Esc · Ctrl+W | Settings · dismiss or go back · close window |
 
 Click to select a track, double-click to play, and use Ctrl-click or Shift-click for multiple tracks. Drag a track onto your playlist in the sidebar. Drag rows to reorder within a complete, unfiltered playlist you own or in the local queue. Sorting changes only the view. Spotify removes all copies of a selected track. The app warns about additional copies and checks the playlist again before submitting a removal. If another app changed it, press **F5** and review the selection again. New playlists start private. Removing a playlist from your library requires confirmation. This does not guarantee deletion from Spotify.
