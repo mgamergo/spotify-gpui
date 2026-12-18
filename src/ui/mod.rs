@@ -5,6 +5,7 @@ mod collection;
 mod connection;
 mod controls;
 mod edits;
+mod frame;
 mod keyboard;
 mod navigation;
 mod panels;
@@ -446,6 +447,8 @@ impl Render for Music {
         let wide = side > 62.;
         let narrow = self.width < 740. && self.panel.is_some();
         let content = self.center_width();
+        let tiling = frame::client_frame(window);
+        let framed = tiling.is_some();
         let root = col()
             .id("app")
             .track_focus(&self.focus)
@@ -463,7 +466,7 @@ impl Render for Music {
         } else if self.prefs.compact {
             root.child(self.mini_view(window, p, cx))
         } else {
-            root.child(self.header(p, cx))
+            root.child(self.header(framed, p, cx))
                 .child(
                     row()
                         .flex_1()
@@ -530,5 +533,16 @@ impl Render for Music {
         .when_some(self.dialog.as_ref(), |v, dialog| {
             v.child(self.dialog_view(dialog, p, cx))
         })
+        // The full view has a header to drag; the mini player and expanded
+        // lyrics get a thin strip along the top instead.
+        .when(
+            framed && (self.lyrics.expanded || self.prefs.compact),
+            |v| {
+                v.child(frame::title_bar(
+                    div().absolute().top_0().left_0().w_full().h(px(18.)),
+                ))
+            },
+        )
+        .when_some(tiling, |v, tiling| v.children(frame::resize_grips(tiling)))
     }
 }

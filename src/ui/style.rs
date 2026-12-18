@@ -120,6 +120,7 @@ pub fn icon(name: &str, side: f32, color: Hsla) -> Svg {
         "sidebar" => "M3 4h18v16H3Zm6 0v16",
         "plus" => "M12 5v14M5 12h14",
         "minus" => "M5 12h14",
+        "square" => "M5 5h14v14H5Z",
         "close" => "M6 6l12 12M6 18 18 6",
         "check" => "M4 12l5 5L20 6",
         "more" => "M4 12h.6M12 12h.6M20 12h.6",

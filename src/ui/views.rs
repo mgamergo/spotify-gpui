@@ -2,8 +2,15 @@ use super::settings::paragraph;
 use super::*;
 
 impl Music {
-    pub(super) fn header(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        row()
+    pub(super) fn header(&self, framed: bool, p: Palette, cx: &mut Context<Self>) -> Div {
+        let control = |child: AnyElement| {
+            if framed {
+                frame::no_drag(child).into_any_element()
+            } else {
+                child
+            }
+        };
+        let bar = row()
             .h(px(62.))
             .flex_shrink_0()
             .px(px(if self.width < 520. { 9. } else { 17. }))
@@ -23,7 +30,7 @@ impl Music {
                         v.child(bold("spotify-gpui", 17., p.ink))
                     }),
             )
-            .child(
+            .child(control(
                 icon_button(
                     "go-back",
                     "left",
@@ -34,9 +41,10 @@ impl Music {
                     },
                 )
                 .tooltip(Command::Back.hint(cx))
-                .on_click(cx.listener(|this, _, _, cx| this.back(false, cx))),
-            )
-            .child(
+                .on_click(cx.listener(|this, _, _, cx| this.back(false, cx)))
+                .into_any_element(),
+            ))
+            .child(control(
                 icon_button(
                     "go-fwd",
                     "right",
@@ -47,11 +55,15 @@ impl Music {
                     },
                 )
                 .tooltip(Command::Forward.hint(cx))
-                .on_click(cx.listener(|this, _, _, cx| this.back(true, cx))),
-            )
+                .on_click(cx.listener(|this, _, _, cx| this.back(true, cx)))
+                .into_any_element(),
+            ))
             .child(
                 row()
                     .id("search")
+                    .when(framed, |v| {
+                        v.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    })
                     .ml(px(7.))
                     .bg(p.raised)
                     .rounded_full()
@@ -101,6 +113,9 @@ impl Music {
                 v.child(
                     row()
                         .id("playback-status")
+                        .when(framed, |v| {
+                            v.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        })
                         .gap_2()
                         .mr_2()
                         .cursor_pointer()
@@ -126,16 +141,31 @@ impl Music {
                         )),
                 )
             })
-            .child(
+            .child(control(
                 icon_button("gear", "settings", p.sub)
                     .tooltip(Command::Settings.hint(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.go(Page::Settings, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, _, cx| this.go(Page::Settings, cx)))
+                    .into_any_element(),
+            ))
+            .when(framed, |v| {
+                v.child(control(
+                    icon_button("minimize", "minus", p.sub)
+                        .on_click(|_, window, _| window.minimize_window())
+                        .into_any_element(),
+                ))
+                .child(control(
+                    icon_button("maximize", "square", p.sub)
+                        .on_click(|_, window, _| window.zoom_window())
+                        .into_any_element(),
+                ))
+            })
+            .child(control(
                 icon_button("exit", "close", p.sub)
                     .tooltip(Command::Quit.hint(cx))
-                    .on_click(|_, window, _| window.remove_window()),
-            )
+                    .on_click(|_, window, _| window.remove_window())
+                    .into_any_element(),
+            ));
+        if framed { frame::title_bar(bar) } else { bar }
     }
 
     fn nav(
